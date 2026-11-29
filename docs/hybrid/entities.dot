@@ -1,0 +1,5 @@
+digraph G {
+graph [rankdir=TB,bgcolor="transparent",nodesep=.25,ranksep=.48];node [shape=record,style=filled,fillcolor="#eef5f4",color="#547773",fontname="Noto Sans CJK JP",fontsize=11];edge [color="#56716b",fontname="Noto Sans CJK JP",fontsize=10,arrowsize=.6];
+w[label="{workspaces|id PK}"];m[label="{members|w, id PK}"];b[label="{line_group_bindings|id PK・g・w FK|approved_by・ended_by|approved_at・ended_at・version}"];p[label="{line_group_policies|binding PK/FK|scopes・topics}"];o[label="{outbox|id PK・w FK}"];d[label="{line_group_deliveries|event, binding PK|retry_key UNIQUE・status}"];u[label="{users|id PK}"];obs[label="{line_group_observations|g, user PK・observed}"];webhook[label="{line_webhook_events|id PK・rate_key|outcome・correlation}"];leave[label="{line_group_departures|g PK・last_leave}"];
+w->b[label="1 : N"];w->m[label="1 : N"];m->b[label="承認・解除"];b->p[label="1 : 1"];b->d[label="1 : N"];o->d[label="1 : N"];u->obs[label="1 : N"];u->m[label="1 : N"];leave->b[style=dashed,label="g で照合"];webhook->b[style=invis];
+}

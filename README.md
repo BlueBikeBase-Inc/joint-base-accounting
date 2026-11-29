@@ -1,0 +1,12 @@
+# 共同拠点会計システム
+設計正本は docs/specifications/baseline-v0.1.pdf（全21ページ）。新規プロジェクト。計画・要件追跡は docs/plan.md、設計判断は docs/adr/decisions.md を参照。
+Node 24.22 以降で npm test。テスト用 SQLite はメモリまたは一時ファイルを使用する。npm install 後 npm run typecheck。ローカル起動は npm run dev。テスト用方針を実運用に転用しない。
+
+## 内容
+- 仕様と段階計画は docs/plan.md。ADRは docs/adr/decisions.md。要件IDから機能・DB・試験への対応は docs/acceptance.md。
+- 導入準備とstaging・復元の判定手順は docs/operations.md。実行結果は docs/test-results.txt。
+- npm ci で固定依存を導入し、npx playwright-core install chromium または CHROMIUM_PATH を設定。npm run lint、npm run typecheck、npm test を実行する。
+- 画面は apps/web、HTTP Workerは apps/api、非同期Workerは apps/jobs、ドメインと共通契約は packages、スキーマは migrations。業務ルールが未設定の拠点は通常の購入を開始できない。
+
+## LINE BOT・MINI App ハイブリッド版 v0.2
+現行設計は docs/specifications/integrated-v0.2.pdf。追加設計と図のソースは docs/hybrid/。初期化は migrations/0001.sql と 0002_line_portal.sql の順。すでに0001適用済みの環境では追加分だけを適用。グループの初期公開・通知は無効。設定、コマンド表、導入判定は docs/hybrid/operations.md と architecture.md。

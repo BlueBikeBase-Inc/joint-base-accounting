@@ -1,0 +1,467 @@
+import { controller } from "../../line-bot/src/index.ts";
+import { portal } from "../../../packages/portal/src/index.ts";
+import { errorMapping } from "../../../packages/contracts/src/index.ts";
+import { summary, jstMonth } from "../../../packages/queries/src/index.ts";
+import {
+  d1,
+  type Database,
+} from "../../../packages/infrastructure/src/index.ts";
+import {
+  actor,
+  login,
+  authorize,
+  readGate,
+  join,
+  verifySignature,
+} from "../../../packages/identity/src/index.ts";
+import {
+  stmt,
+  statuses,
+  type Actor,
+  type Store,
+} from "../../../packages/contracts/src/index.ts";
+import {
+  digest,
+  Problem,
+  requireThat,
+  string,
+} from "../../../packages/shared-kernel/src/index.ts";
+import {
+  execute,
+  download,
+  upload,
+} from "../../../packages/workflows/src/index.ts";
+import type { Bucket } from "../../../packages/evidence/src/index.ts";
+type Env = {
+  DB: Database;
+  FILES: Bucket;
+  LINE_CHANNEL_ID: string;
+  LINE_CHANNEL_SECRET: string;
+  LINE_ACCESS_TOKEN: string;
+  LINE_LIFF_URL: string;
+  LINE_BOT_DESTINATION: string;
+  LINE_SAME_PROVIDER_LOGIN_CHANNEL?: string;
+  FILE_SCANNER?: { fetch(r: Request): Promise<Response> };
+  RATE_LIMITER?: {
+    limit(input: { key: string }): Promise<{ success: boolean }>;
+  };
+};
+function json(
+  value: unknown,
+  status = 200,
+  headers: Record<string, string> = {},
+) {
+  return Response.json(value, {
+    status,
+    headers: { "cache-control": "no-store", ...headers },
+  });
+}
+async function bytes(r: Request, limit: number) {
+  const reader = r.body?.getReader();
+  requireThat(reader);
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > limit) {
+      await reader.cancel();
+      throw new Problem("INVALID_INPUT");
+    }
+    chunks.push(value);
+  }
+  const buffer = new Uint8Array(size);
+  let pos = 0;
+  for (const chunk of chunks) {
+    buffer.set(chunk, pos);
+    pos += chunk.length;
+  }
+  return buffer.buffer;
+}
+async function body(r: Request): Promise<Record<string, unknown>> {
+  requireThat(
+    r.headers.get("content-type")?.split(";")[0] === "application/json",
+  );
+  let v;
+  try {
+    v = JSON.parse(new TextDecoder().decode(await bytes(r, 65536)));
+  } catch {
+    throw new Problem("INVALID_INPUT");
+  }
+  requireThat(v && typeof v === "object" && !Array.isArray(v));
+  return v;
+}
+function token(r: Request) {
+  const m = r.headers
+    .get("cookie")
+    ?.match(/(?:^|;\s*)__Host-session=([a-f0-9-]+)/);
+  requireThat(m, "AUTHENTICATION_REQUIRED");
+  return m[1];
+}
+async function user(db: Store, r: Request) {
+  const hash = await digest(token(r));
+  const u = await db.one<{ user: string }>(
+    stmt(
+      "SELECT user FROM sessions WHERE hash=? AND expires>unixepoch() AND revoked IS NULL",
+      hash,
+    ),
+  );
+  requireThat(u, "AUTHENTICATION_REQUIRED");
+  return { id: u.user, hash };
+}
+async function query(
+  db: Store,
+  a: Actor,
+  path: string,
+  url: URL,
+  correlationId: string,
+) {
+  const owner = [
+    "line-groups",
+    "line-group-candidates",
+    "audit-logs",
+    "members",
+    "policy",
+  ].includes(path);
+  await db.commit([authorize(a, owner)]);
+  const gate = readGate(a, owner);
+  const summaryRoute =
+    path === "dashboard"
+      ? "balance"
+      : path.startsWith("summary/")
+        ? path.slice(8)
+        : "";
+  if (["balance", "monthly", "recent", "pending"].includes(summaryRoute))
+    return json(
+      await summary(
+        db,
+        { ...a, gate, correlationId },
+        summaryRoute as import("../../../packages/contracts/src/index.ts").SummaryKind,
+        url.searchParams.get("month") ?? jstMonth(),
+      ),
+    );
+  const limit = Number(url.searchParams.get("limit") ?? 50),
+    offset = Number(url.searchParams.get("offset") ?? 0);
+  requireThat(
+    Number.isSafeInteger(limit) &&
+      limit >= 1 &&
+      limit <= 100 &&
+      Number.isSafeInteger(offset) &&
+      offset >= 0,
+  );
+  const tables: Record<string, string> = {
+    accounts: "SELECT w,id,name,kind FROM accounts WHERE active=1 AND w=?",
+    advances:
+      "SELECT w,e,member,amount,fund FROM advances WHERE settled IS NULL AND w=?",
+    members: "SELECT w,id,role,status,version FROM members WHERE w=?",
+    purchases: "SELECT * FROM purchase_overview WHERE w=?",
+    transactions: "SELECT * FROM entries WHERE w=? AND status='POSTED'",
+    "audit-logs": "SELECT * FROM audit WHERE w=?",
+  };
+  if (path === "line-groups")
+    return json(
+      await db.all(
+        stmt(
+          "SELECT b.id,b.g,b.version,b.approved_by,b.approved_at,b.ended_at,b.ended_by,p.scopes,p.topics,EXISTS(SELECT 1 FROM line_group_departures d WHERE d.g=b.g AND d.last_leave>=b.approved_at) departed FROM line_group_bindings b JOIN line_group_policies p ON p.binding=b.id WHERE b.w=? AND " +
+            gate.sql +
+            " ORDER BY b.approved_at DESC",
+          a.workspace,
+          ...gate.args,
+        ),
+      ),
+    );
+  if (path === "line-group-candidates")
+    return json(
+      await db.all(
+        stmt(
+          "SELECT o.g FROM line_group_observations o JOIN members m ON m.user=o.user WHERE m.w=? AND m.id=? AND o.observed>=(unixepoch()-600)*1000 AND " +
+            gate.sql,
+          a.workspace,
+          a.member,
+          ...gate.args,
+        ),
+      ),
+    );
+  if (path === "policy")
+    return json(
+      await db.one(
+        stmt(
+          "SELECT policy FROM workspaces WHERE id=? AND " + gate.sql,
+          a.workspace,
+          ...gate.args,
+        ),
+      ),
+    );
+  if (path === "reports/monthly" || path === "exports/transactions.csv") {
+    const month = string(url.searchParams.get("month"));
+    requireThat(/^\d{4}-(0[1-9]|1[0-2])$/.test(month));
+    const sql =
+      "SELECT e.id,e.occurred,l.n,l.account,l.side,l.amount FROM entries e JOIN lines l ON l.w=e.w AND l.e=e.id WHERE e.w=? AND e.status='POSTED' AND strftime('%Y-%m',e.occurred,'+9 hours')=? AND " +
+      gate.sql;
+    if (path === "reports/monthly")
+      return json(
+        await db.all(
+          stmt(
+            "SELECT account,side,sum(amount) amount FROM (" +
+              sql +
+              ") GROUP BY account,side ORDER BY account,side",
+            a.workspace,
+            month,
+            ...gate.args,
+          ),
+        ),
+      );
+    const rows = await db.all<Record<string, string | number>>(
+      stmt(
+        sql + " ORDER BY e.occurred,e.id,l.n LIMIT ? OFFSET ?",
+        a.workspace,
+        month,
+        ...gate.args,
+        limit,
+        offset,
+      ),
+    );
+    const cell = (v: unknown) =>
+      '"' +
+      String(v)
+        .replace(/^[=+@\-\t\r]/, "'$&")
+        .replaceAll('"', '""') +
+      '"';
+    return new Response(
+      [
+        "id,occurred,line,account,side,amount",
+        ...rows.map((r) =>
+          [r.id, r.occurred, r.n, r.account, r.side, r.amount]
+            .map(cell)
+            .join(","),
+        ),
+      ].join("\r\n"),
+      {
+        headers: {
+          "content-type": "text/csv; charset=utf-8",
+          "cache-control": "no-store",
+        },
+      },
+    );
+  }
+  if (path === "statements" || path === "evidence") {
+    const sql =
+      path === "statements"
+        ? "SELECT s.* FROM statement_items s JOIN evidence f ON f.w=s.w AND f.id=s.file WHERE s.w=? AND f.actor=?"
+        : "SELECT id,mime,size,created,coalesce((SELECT status FROM evidence_reviews r WHERE r.w=f.w AND r.file=f.id ORDER BY revision DESC LIMIT 1),'EVIDENCE_ATTACHED') verification FROM evidence f WHERE w=? AND actor=? AND status='FINAL'";
+    return json(
+      await db.all(
+        stmt(
+          sql + " AND " + gate.sql + " ORDER BY 1,2 LIMIT ? OFFSET ?",
+          a.workspace,
+          a.member,
+          ...gate.args,
+          limit,
+          offset,
+        ),
+      ),
+    );
+  }
+  if (path.startsWith("purchases/")) {
+    const item = await db.one(
+      stmt(
+        "SELECT * FROM purchase_overview WHERE w=? AND id=? AND " + gate.sql,
+        a.workspace,
+        path.slice("purchases/".length),
+        ...gate.args,
+      ),
+    );
+    requireThat(item, "RESOURCE_NOT_FOUND");
+    return json(item);
+  }
+  requireThat(Object.hasOwn(tables, path), "RESOURCE_NOT_FOUND");
+  return json(
+    await db.all(
+      stmt(
+        tables[path] + " AND " + gate.sql + " ORDER BY 1,2 LIMIT ? OFFSET ?",
+        a.workspace,
+        ...gate.args,
+        limit,
+        offset,
+      ),
+    ),
+  );
+}
+export async function handle(r: Request, env: Env, db = d1(env.DB)) {
+  const requestId = crypto.randomUUID();
+  try {
+    if (env.RATE_LIMITER) {
+      const rate = await env.RATE_LIMITER.limit({
+        key: r.headers.get("CF-Connecting-IP") ?? "local",
+      });
+      if (!rate.success)
+        return json(
+          {
+            error: {
+              code: "RATE_LIMITED",
+              message: "しばらくしてから再試行してください。",
+              details: {},
+              requestId,
+            },
+          },
+          429,
+        );
+    }
+    const url = new URL(r.url),
+      path = url.pathname,
+      post = r.method === "POST";
+    requireThat(path.startsWith("/api/"), "RESOURCE_NOT_FOUND");
+    if (post && path === "/api/webhooks/line") {
+      await controller(
+        await bytes(r, 1048576),
+        r.headers.get("x-line-signature"),
+        {
+          secret: env.LINE_CHANNEL_SECRET,
+          accessToken: env.LINE_ACCESS_TOKEN,
+          liff: env.LINE_LIFF_URL,
+          destination: env.LINE_BOT_DESTINATION,
+        },
+        portal(db, env.LINE_CHANNEL_ID, env.LINE_SAME_PROVIDER_LOGIN_CHANNEL),
+        verifySignature,
+        requestId,
+      );
+      return json({});
+    }
+    if (post)
+      requireThat(r.headers.get("origin") === url.origin, "PERMISSION_DENIED");
+    if (post && path === "/api/auth/line") {
+      const b = await body(r),
+        secret = await login(db, string(b.idToken), env.LINE_CHANNEL_ID);
+      return json({ authenticated: true }, 200, {
+        "set-cookie":
+          "__Host-session=" +
+          secret +
+          "; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=28800",
+      });
+    }
+    const u = await user(db, r);
+    if (!post && r.method === "GET" && path === "/api/me")
+      return json({
+        userId: u.id,
+        memberships: await db.all(
+          stmt("SELECT w,id,status,role FROM members WHERE user=?", u.id),
+        ),
+      });
+    if (r.method === "GET" && path.startsWith("/api/portal/")) {
+      const row = await db.one<{ workspace: string }>(
+        stmt(
+          "SELECT b.w workspace FROM line_group_bindings b JOIN members m ON m.w=b.w WHERE b.id=? AND b.ended_at IS NULL AND NOT EXISTS(SELECT 1 FROM line_group_departures d WHERE d.g=b.g AND d.last_leave>=b.approved_at) AND m.user=? AND m.status='ACTIVE' AND EXISTS(SELECT 1 FROM sessions WHERE hash=? AND expires>unixepoch() AND revoked IS NULL)",
+          path.slice(12),
+          u.id,
+          u.hash,
+        ),
+      );
+      requireThat(row, "PERMISSION_DENIED");
+      const notice = url.searchParams.get("notice");
+      if (notice) {
+        const a = await actor(db, row.workspace, token(r)),
+          gate = readGate(a);
+        const found = await db.one<{ topic: string; resource: string }>(
+          stmt(
+            "SELECT json_extract(o.event,'$.eventType') topic,json_extract(o.event,'$.aggregateId') resource FROM line_group_deliveries d JOIN outbox o ON o.id=d.event JOIN line_group_bindings b ON b.id=d.binding AND b.w=o.w WHERE d.event=? AND d.binding=? AND b.w=? AND b.ended_at IS NULL AND d.status!='CANCELLED' AND " +
+              gate.sql,
+            notice,
+            path.slice(12),
+            row.workspace,
+            ...gate.args,
+          ),
+        );
+        requireThat(found, "PERMISSION_DENIED");
+        return json({
+          ...row,
+          purchaseId: found.topic.startsWith("purchase.")
+            ? found.resource
+            : null,
+        });
+      }
+      return json(row);
+    }
+    const w = string(r.headers.get("X-Workspace-Id"));
+    if (post && path === "/api/members/join") {
+      const b = await body(r);
+      requireThat(Object.keys(b).length === 0);
+      return json(
+        await join(
+          db,
+          w,
+          u,
+          string(r.headers.get("idempotency-key")),
+          requestId,
+        ),
+      );
+    }
+    const a = await actor(db, w, token(r)),
+      route = path.slice(5);
+    if (r.method === "GET" && route.startsWith("evidence/"))
+      return await download(db, env.FILES, a, route.slice(9));
+    if (r.method === "GET") return await query(db, a, route, url, requestId);
+    requireThat(post, "RESOURCE_NOT_FOUND");
+    const key = string(r.headers.get("idempotency-key"));
+    if (route === "evidence")
+      return json(
+        await upload(
+          db,
+          env.FILES,
+          a,
+          key,
+          await bytes(r, 5242880),
+          requestId,
+          env.FILE_SCANNER
+            ? async (data, mime) => {
+                const verdict = await env.FILE_SCANNER!.fetch(
+                  new Request("https://scanner.internal/scan", {
+                    method: "POST",
+                    headers: { "content-type": mime },
+                    body: data,
+                  }),
+                );
+                return (
+                  verdict.ok &&
+                  ((await verdict.json()) as { clean?: boolean }).clean === true
+                );
+              }
+            : undefined,
+        ),
+      );
+    const m =
+      route.match(/^purchases\/([^/]+)\/(vote|cancel|complete|exception)$/) ??
+      route.match(/^line-groups\/([^/]+)\/(unbind|group-policy)$/) ??
+      route.match(/^evidence\/([^/]+)\/(parse)$/) ??
+      route.match(/^transactions\/([^/]+)\/(reverse|settle)$/) ??
+      route.match(/^members\/([^/]+)\/(approve|suspend|reject|leave|role)$/);
+    const op =
+      m?.[2] ??
+      (
+        {
+          "line-groups": "bind",
+          policy: "configure",
+          purchases: "submit",
+          incomes: "income",
+          openings: "opening",
+          matches: "match",
+          imports: "import",
+          reconciliations: "reconcile",
+        } as Record<string, string>
+      )[route];
+    requireThat(typeof op === "string", "RESOURCE_NOT_FOUND");
+    return json(
+      await execute(db, a, op, m?.[1] ?? "", await body(r), key, requestId),
+    );
+  } catch (e) {
+    const { code } = errorMapping(e);
+    return json(
+      { error: { code, message: code, details: {}, requestId } },
+      statuses[code] ?? 500,
+    );
+  }
+}
+export default { fetch: handleWorker };
+function handleWorker(r: Request, env: Env) {
+  return handle(r, env);
+}

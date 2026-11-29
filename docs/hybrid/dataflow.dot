@@ -1,0 +1,4 @@
+digraph G {
+graph [rankdir=TB,bgcolor="transparent",nodesep=.35,ranksep=.36];node [shape=box,style="rounded,filled",fillcolor="#eef5f4",color="#547773",fontname="Noto Sans CJK JP",fontsize=12];edge [color="#56716b",fontname="Noto Sans CJK JP",fontsize=10,arrowsize=.7];
+raw[label="署名付き原文"];accept[label="署名・宛先・受信ID・レート"];identity[label="連携・発信者・会員資格"];policy[label="公開区分",shape=diamond];sum[label="共通集計 → 許可項目のみ抽出"];link[label="画面リンクのみ"];audit[label="再認可・参照監査"];reply[label="グループへ Flex"];web[label="リンクを開く → セッション・所属・操作権限を確認"];stop[label="返信なし"];raw->accept->identity;identity->stop[label="不成立"];identity->policy;policy->sum[label="公開"];policy->link[label="非公開"];sum->audit;link->audit;audit->reply->web;
+}

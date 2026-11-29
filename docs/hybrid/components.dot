@@ -1,0 +1,5 @@
+digraph G {
+graph [rankdir=TB,bgcolor="transparent",nodesep=.35,ranksep=.48];node [shape=box,style="rounded,filled",fillcolor="#eef5f4",color="#547773",fontname="Noto Sans CJK JP",fontsize=12];edge [color="#56716b",arrowsize=.7];
+group[label="LINE グループ"];web[label="MINI App / PC Web"];bot[label="LINE BOT Adapter\n署名・解析・Flex"];api[label="Web API Adapter\nセッション・Origin"];query[label="共通 Query Service"];command[label="会計 Command / Workflow"];db[label="D1　正本・予約・監査・Outbox",shape=cylinder];cron[label="Scheduled Job"];queue[label="Cloudflare Queues"];jobs[label="Event Consumer"];line[label="LINE Messaging API"];
+group->bot;web->api;bot->query;api->query;api->command;query->db;command->db;db->cron;cron->queue;queue->jobs;jobs->line;{rank=same;group;web}{rank=same;bot;api}
+}

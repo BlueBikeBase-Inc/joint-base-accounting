@@ -1,0 +1,120 @@
+import {
+  stmt,
+  type Store,
+  type EventEnvelope,
+} from "../../../packages/contracts/src/index.ts";
+import {
+  d1,
+  type Database,
+} from "../../../packages/infrastructure/src/index.ts";
+import {
+  groupNotifications,
+  dispatched,
+  delivered,
+} from "../../../packages/notification/src/index.ts";
+import {
+  quarantineExpired,
+  type Bucket,
+} from "../../../packages/evidence/src/index.ts";
+interface Queue {
+  send(body: { eventId: string }): Promise<void>;
+}
+export async function dispatch(db: Store, queue: Queue) {
+  const events = await db.all<{ id: string }>(
+    stmt("SELECT id FROM outbox WHERE sent=0 ORDER BY rowid LIMIT 50"),
+  );
+  for (const row of events) {
+    await queue.send({ eventId: row.id });
+    await db.commit([dispatched(row.id)]);
+  }
+}
+export async function collect(db: Store, files: Bucket) {
+  // Quarantine is a tombstone. Repeat object deletion to handle a stalled upload finishing late.
+  await db.commit([quarantineExpired()]);
+  const stale = await db.all<{ object_key: string }>(
+    stmt(
+      "SELECT object_key FROM evidence WHERE status='QUARANTINE' ORDER BY object_key",
+    ),
+  );
+  for (const row of stale) await files.delete(row.object_key);
+}
+interface Message {
+  body: { eventId: string };
+  ack(): void;
+  retry(options: { delaySeconds: number }): void;
+  attempts: number;
+}
+interface Env {
+  DB: Database;
+  FILES: Bucket;
+  EVENTS: Queue;
+  LINE_ACCESS_TOKEN: string;
+  LINE_LIFF_URL: string;
+}
+export async function deliver(
+  db: Store,
+  eventId: string,
+  token: string,
+  send = fetch,
+) {
+  // Recipients must be provisioned from a verified notification identity with explicit opt-in.
+  const recipients = await db.all<{ recipient: string; retry_key: string }>(
+    stmt(
+      "SELECT d.recipient,d.retry_key FROM deliveries d JOIN outbox o ON o.id=d.event JOIN notification_links n ON n.w=o.w AND n.destination=d.recipient JOIN members m ON m.w=n.w AND m.id=n.member WHERE d.event=? AND d.status='PENDING' AND m.status='ACTIVE' AND n.enabled=1",
+      eventId,
+    ),
+  );
+  for (const row of recipients) {
+    const result = await send("https://api.line.me/v2/bot/message/push", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer " + token,
+        "content-type": "application/json",
+        "x-line-retry-key": row.retry_key,
+      },
+      body: JSON.stringify({
+        to: row.recipient,
+        messages: [
+          {
+            type: "text",
+            text: "共同拠点の更新があります。会計アプリでご確認ください。",
+          },
+        ],
+      }),
+    });
+    if (
+      !result.ok &&
+      !(
+        result.status === 409 &&
+        result.headers.has("x-line-accepted-request-id")
+      )
+    )
+      throw new Error("DELIVERY_FAILED");
+    await db.commit([delivered(eventId, row.recipient)]);
+  }
+}
+export default {
+  async scheduled(_: unknown, env: Env) {
+    const db = d1(env.DB);
+    await dispatch(db, env.EVENTS);
+    await collect(db, env.FILES);
+  },
+  async queue(batch: { messages: Message[] }, env: Env) {
+    for (const msg of batch.messages) {
+      try {
+        await deliver(d1(env.DB), msg.body.eventId, env.LINE_ACCESS_TOKEN);
+        await groupNotifications(
+          d1(env.DB),
+          msg.body.eventId,
+          env.LINE_ACCESS_TOKEN,
+          env.LINE_LIFF_URL,
+        );
+        msg.ack();
+      } catch {
+        msg.retry({
+          delaySeconds: Math.min(3600, 2 ** Math.min(msg.attempts, 10)),
+        });
+      }
+    }
+  },
+};

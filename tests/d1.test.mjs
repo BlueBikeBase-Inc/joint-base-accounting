@@ -1,0 +1,222 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { Miniflare, convertV4MiniflareOptions } from "miniflare";
+import { build } from "esbuild";
+import { createHmac } from "node:crypto";
+import { digest } from "../packages/shared-kernel/src/index.ts";
+test("Workers ローカル D1/R2: HTTP申請・予約・購入・再送・条件失敗時のrollback", async (t) => {
+  const bundle = await build({
+    entryPoints: ["apps/api/src/index.ts"],
+    bundle: true,
+    format: "esm",
+    write: false,
+  });
+  const mf = new Miniflare(
+    convertV4MiniflareOptions({
+      modules: true,
+      bindings: {
+        LINE_CHANNEL_SECRET: "mock-secret",
+        LINE_BOT_DESTINATION: "mock-bot",
+        LINE_CHANNEL_ID: "line",
+        LINE_SAME_PROVIDER_LOGIN_CHANNEL: "line",
+      },
+      script: bundle.outputFiles[0].text,
+      compatibilityDate: "2025-11-01",
+      d1Databases: ["DB"],
+      r2Buckets: ["FILES"],
+    }),
+  );
+  t.after(() => mf.dispose());
+  const db = await mf.getD1Database("DB");
+  const schema = ["0001.sql", "0002_line_portal.sql"]
+    .map((f) => readFileSync("migrations/" + f, "utf8"))
+    .join("\n")
+    .trim()
+    .split(/;\s*(?=CREATE )/);
+  await db.batch(schema.map((s) => db.prepare(s)));
+  const payload = JSON.stringify({
+    destination: "mock-bot",
+    events: [
+      {
+        type: "message",
+        webhookEventId: "d1-hook",
+        timestamp: Date.now(),
+        source: { type: "group", groupId: "unbound", userId: "missing" },
+        message: { type: "text", text: "/残高" },
+        replyToken: "test",
+      },
+    ],
+  });
+  const signature = createHmac("sha256", "mock-secret")
+    .update(payload)
+    .digest("base64");
+  const webhook = (body) =>
+    mf.dispatchFetch("https://app.test/api/webhooks/line", {
+      method: "POST",
+      headers: { "x-line-signature": signature },
+      body,
+    });
+  assert.equal((await webhook(payload + " ")).status, 403);
+  assert.equal((await webhook(payload)).status, 200);
+  assert.equal((await webhook(payload)).status, 200);
+  assert.equal(
+    (
+      await db
+        .prepare(
+          "SELECT count(*) n FROM line_webhook_events WHERE outcome='DENIED'",
+        )
+        .first()
+    ).n,
+    1,
+  );
+  const p = {
+    version: 1,
+    eligible: ["bob"],
+    required: 1,
+    self: false,
+    cancel: ["ann"],
+    complete: ["ann"],
+    fund: "cash",
+    expense: "expense",
+    evidenceRequired: true,
+    reserveMode: "DIRECT_ONLY",
+    noVote: "RECORD_ONLY",
+  };
+  await db
+    .prepare("INSERT INTO workspaces VALUES(?,?,?)")
+    .bind("N", "北", JSON.stringify(p))
+    .run();
+  for (const [m, token] of [
+    ["ann", "aa"],
+    ["bob", "bb"],
+  ]) {
+    await db.batch([
+      db.prepare("INSERT INTO users VALUES(?,'line',?)").bind(m, m),
+      db
+        .prepare("INSERT INTO members VALUES('N',?,?,'OPERATOR','ACTIVE',1)")
+        .bind(m, m),
+      db
+        .prepare("INSERT INTO sessions VALUES(?,?,unixepoch()+600,NULL)")
+        .bind(await digest(token), m),
+    ]);
+  }
+  for (const [id, kind] of [
+    ["cash", "FUND"],
+    ["sales", "INCOME"],
+    ["expense", "EXPENSE"],
+  ])
+    await db
+      .prepare("INSERT INTO accounts VALUES('N',?,?,?,1)")
+      .bind(id, id, kind)
+      .run();
+  const send = async (path, body, token = "aa", key = crypto.randomUUID()) => {
+    const r = await mf.dispatchFetch("https://app.test/api/" + path, {
+      method: body == null ? "GET" : "POST",
+      headers: {
+        "X-Workspace-Id": "N",
+        origin: "https://app.test",
+        cookie: "__Host-session=" + token,
+        "Idempotency-Key": key,
+        "content-type": "application/json",
+      },
+      body:
+        body == null
+          ? undefined
+          : body instanceof Uint8Array
+            ? body
+            : JSON.stringify(body),
+    });
+    return { status: r.status, data: await r.json() };
+  };
+  const occurredAt = "2026-01-01T00:00:00Z";
+  assert.equal(
+    (
+      await send("incomes", {
+        description: "会費",
+        category: "会費",
+        amount: 100,
+        paymentAccountId: "cash",
+        incomeAccountId: "sales",
+        occurredAt,
+      })
+    ).status,
+    200,
+  );
+  const {
+    data: { id },
+  } = await send("purchases", {
+    item: "紙",
+    quantity: 1,
+    store: "店",
+    purpose: "記録",
+    estimate: 80,
+  });
+  assert.equal(
+    (
+      await send(
+        "purchases/" + id + "/vote",
+        { decision: "YES", expectedVersion: 1 },
+        "bb",
+      )
+    ).status,
+    200,
+  );
+  const b = {
+      actualAmount: 60,
+      occurredAt,
+      evidenceIds: [],
+      paymentAccountId: "cash",
+      expectedVersion: 2,
+    },
+    path = "purchases/" + id + "/complete";
+  assert.equal((await send(path, b)).status, 422);
+  assert.equal((await send("dashboard")).data[0].reserved, 80);
+  const file = await send(
+    "evidence",
+    new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1]),
+  );
+  assert.equal(file.status, 200);
+  b.evidenceIds = [file.data.id];
+  const outcomes = await Promise.all([
+    send(path, b, "aa", "same"),
+    send(path, b, "aa", "same"),
+  ]);
+  assert.deepEqual(outcomes[0], outcomes[1]);
+  assert.equal(outcomes[0].status, 200);
+  assert.equal((await send("dashboard")).data[0].available, 40);
+  const proposals = await Promise.all(
+    [25, 30].map((estimate) =>
+      send("purchases", {
+        item: "追加",
+        quantity: 1,
+        store: "店",
+        purpose: "作業",
+        estimate,
+      }),
+    ),
+  );
+  const votes = await Promise.all(
+    proposals.map((p) =>
+      send(
+        "purchases/" + p.data.id + "/vote",
+        { decision: "YES", expectedVersion: 1 },
+        "bb",
+      ),
+    ),
+  );
+  assert.ok(
+    votes.every((r) => r.status === 200),
+    JSON.stringify(votes),
+  );
+  const approved = await db
+    .prepare("select id from purchases where status='APPROVED'")
+    .all();
+  assert.equal(approved.results.length, 1);
+  const path2 = "purchases/" + approved.results[0].id + "/";
+  const competing = await Promise.all([
+    send(path2 + "cancel", { expectedVersion: 2, reason: "INPUT_ERROR" }),
+    send(path2 + "complete", { ...b, actualAmount: 20 }),
+  ]);
+  assert.deepEqual(competing.map((r) => r.status).sort(), [200, 409]);
+});
