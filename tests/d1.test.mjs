@@ -29,7 +29,12 @@ test("Workers ローカル D1/R2: HTTP申請・予約・購入・再送・条件
   );
   t.after(() => mf.dispose());
   const db = await mf.getD1Database("DB");
-  const schema = ["0001.sql", "0002_line_portal.sql", "0003_transfers.sql"]
+  const schema = [
+    "0001.sql",
+    "0002_line_portal.sql",
+    "0003_transfers.sql",
+    "0004_workspaces.sql",
+  ]
     .map((f) => readFileSync("migrations/" + f, "utf8"))
     .join("\n")
     .trim()
@@ -277,6 +282,47 @@ test("Workers ローカル D1/R2: HTTP申請・予約・購入・再送・条件
   );
   assert.deepEqual(
     (await send("history/calendar?month=2026-01&kind=TRANSFER")).data,
-    [{ day: "2026-01-01", count: 1 }],
+    [{ day: "2026-01-01", count: 1, income: 0, expense: 0, net: 0, sales: 0 }],
   );
+  await db.prepare("insert into platform_admins values('ann')").run();
+  const create = { name: "独立した試験拠点", mode: "TRIAL" },
+    wid = (await send("platform/workspaces", create, "aa", "new-workspace"))
+      .data.id;
+  assert.ok(wid);
+  assert.equal(
+    (await send("platform/workspaces", create, "aa", "new-workspace")).data.id,
+    wid,
+  );
+  const code = await send("access-codes", { kind: "LINK" });
+  assert.equal(code.status, 200);
+  assert.equal(code.data.code.length, 32);
+  assert.equal(
+    (
+      await send("platform/workspaces/N/status", {
+        expectedVersion: 0,
+        enabled: false,
+      })
+    ).status,
+    200,
+  );
+  assert.equal((await send("dashboard")).status, 403);
+  assert.equal(
+    (
+      await db
+        .prepare("select state from access_codes where id=?")
+        .bind(code.data.id)
+        .first()
+    ).state,
+    "INVALID",
+  );
+  assert.equal(
+    (
+      await send("platform/workspaces/N/status", {
+        expectedVersion: 1,
+        enabled: true,
+      })
+    ).status,
+    200,
+  );
+  assert.equal((await send("dashboard")).status, 200);
 });

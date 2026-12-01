@@ -9,6 +9,7 @@ const deps = {
   contracts: [],
   "shared-kernel": [],
   workflows: all,
+  "group-admin": ["contracts", "shared-kernel", "identity"],
   portal: ["queries", "contracts", "identity", "shared-kernel"],
   infrastructure: ["contracts"],
 };

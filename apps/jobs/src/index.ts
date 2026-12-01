@@ -58,13 +58,16 @@ export async function deliver(
   send = fetch,
 ) {
   // Recipients must be provisioned from a verified notification identity with explicit opt-in.
-  const recipients = await db.all<{ recipient: string; retry_key: string }>(
-    stmt(
-      "SELECT d.recipient,d.retry_key FROM deliveries d JOIN outbox o ON o.id=d.event JOIN notification_links n ON n.w=o.w AND n.destination=d.recipient JOIN members m ON m.w=n.w AND m.id=n.member WHERE d.event=? AND d.status='PENDING' AND m.status='ACTIVE' AND n.enabled=1",
-      eventId,
-    ),
+  const selection =
+    "SELECT d.recipient,d.retry_key FROM deliveries d JOIN outbox o ON o.id=d.event JOIN notification_links n ON n.w=o.w AND n.destination=d.recipient JOIN members m ON m.w=n.w AND m.id=n.member WHERE EXISTS(SELECT 1 FROM workspace_directory wd WHERE wd.id=o.w AND wd.enabled=1) AND NOT EXISTS(SELECT 1 FROM held_deliveries h WHERE h.event=d.event) AND d.event=? AND d.status='PENDING' AND m.status='ACTIVE' AND n.enabled=1";
+  const recipients = await db.all<{ recipient: string }>(
+    stmt(selection, eventId),
   );
-  for (const row of recipients) {
+  for (const candidate of recipients) {
+    const row = await db.one<{ recipient: string; retry_key: string }>(
+      stmt(selection + " AND d.recipient=?", eventId, candidate.recipient),
+    );
+    if (!row) continue;
     const result = await send("https://api.line.me/v2/bot/message/push", {
       method: "POST",
       headers: {
@@ -96,6 +99,12 @@ export async function deliver(
 export default {
   async scheduled(_: unknown, env: Env) {
     const db = d1(env.DB);
+    await db.commit([
+      stmt(
+        "UPDATE access_codes SET state='EXPIRED' WHERE state IN ('ISSUED','RECEIVED') AND expires<=unixepoch()",
+      ),
+      stmt("DELETE FROM webhook_budgets WHERE minute<unixepoch()/60-1"),
+    ]);
     await dispatch(db, env.EVENTS);
     await collect(db, env.FILES);
   },

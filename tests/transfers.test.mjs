@@ -245,7 +245,9 @@ test("HI JST月境界・未実行除外・1仕訳1件・勘定と範囲・日別
       occurredAt: actual.occurredAt,
     });
   const counts = await f.query("history/calendar?month=2026-02");
-  assert.deepEqual(counts, [{ day: "2026-02-01", count: 4 }]);
+  assert.deepEqual(counts, [
+    { day: "2026-02-01", count: 4, income: 3, expense: 0, net: 3, sales: 0 },
+  ]);
   const days = await f.query(
     "history/day?day=2026-02-01&account=bank&kind=TRANSFER",
   );

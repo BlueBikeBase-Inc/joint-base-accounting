@@ -1,3 +1,4 @@
+import { incomeLine, expenseLine } from "./profit.ts";
 import {
   stmt,
   guard,
@@ -32,7 +33,7 @@ export async function summary(
       requireThat(/^\d{4}-(0[1-9]|1[0-2])$/.test(month));
       return db.all(
         stmt(
-          "SELECT totals.*,income-expense net FROM (SELECT strftime('%Y-%m',?) month,coalesce(sum(CASE WHEN a.kind='INCOME' THEN CASE l.side WHEN 'CREDIT' THEN l.amount ELSE -l.amount END ELSE 0 END),0) income,coalesce(sum(CASE WHEN a.kind='EXPENSE' THEN CASE l.side WHEN 'DEBIT' THEN l.amount ELSE -l.amount END ELSE 0 END),0) expense FROM entries e JOIN lines l ON l.w=e.w AND l.e=e.id JOIN accounts a ON a.w=l.w AND a.id=l.account WHERE e.w=? AND strftime('%Y-%m',e.occurred,'+9 hours')=? AND e.status='POSTED') totals WHERE " +
+          `SELECT totals.*,income-expense net FROM (SELECT strftime('%Y-%m',?) month,coalesce(sum(${incomeLine}),0) income,coalesce(sum(${expenseLine}),0) expense FROM entries e JOIN lines l ON l.w=e.w AND l.e=e.id JOIN accounts a ON a.w=l.w AND a.id=l.account WHERE e.w=? AND strftime('%Y-%m',e.occurred,'+9 hours')=? AND e.status='POSTED') totals WHERE ` +
             c.gate.sql,
           month + "-01",
           c.workspace,
@@ -43,7 +44,7 @@ export async function summary(
     case "recent":
       return db.all(
         stmt(
-          "SELECT date(e.occurred,'+9 hours') day,e.source,sum(l.amount) amount FROM entries e JOIN lines l ON l.w=e.w AND l.e=e.id AND l.side='DEBIT' WHERE e.w=? AND e.status='POSTED'" +
+          "SELECT date(e.occurred,'+9 hours') day,e.source,(SELECT src.name||' → '||dst.name FROM transfers t JOIN accounts src ON src.w=t.w AND src.id=t.src JOIN accounts dst ON dst.w=t.w AND dst.id=t.dst WHERE t.w=e.w AND t.id=e.ref AND e.source='TRANSFER') direction,sum(l.amount) amount FROM entries e JOIN lines l ON l.w=e.w AND l.e=e.id AND l.side='DEBIT' WHERE e.w=? AND e.status='POSTED'" +
             gate +
             " GROUP BY e.id ORDER BY e.occurred DESC,e.id DESC LIMIT 5",
           ...params,

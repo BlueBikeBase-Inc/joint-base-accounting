@@ -1,3 +1,4 @@
+import { incomeLine, expenseLine } from "./profit.ts";
 import {
   stmt,
   type Store,
@@ -60,11 +61,14 @@ export function historyQuery(
   if (counts)
     return db.all(
       stmt(
-        "SELECT " +
-          day +
-          " day,count(*) count" +
-          from +
-          " GROUP BY day ORDER BY day",
+        `WITH selected AS (SELECT e.* ${from}), per_entry AS (
+          SELECT e.id,date(e.occurred,'+9 hours') day,
+          sum(${incomeLine}) income,
+          sum(${expenseLine}) expense,
+          EXISTS(SELECT 1 FROM audit original JOIN entries src ON src.id=original.target AND src.w=original.w
+            WHERE src.w=e.w AND src.id=coalesce(e.reversal,e.id) AND src.source='INCOME' AND original.action='journal.posted' AND json_extract(original.detail,'$.category')='売上') sale
+          FROM selected e JOIN lines l ON l.w=e.w AND l.e=e.id JOIN accounts a ON a.w=l.w AND a.id=l.account GROUP BY e.w,e.id)
+          SELECT day,count(*) count,sum(income) income,sum(expense) expense,sum(income-expense) net,sum(CASE WHEN sale THEN income ELSE 0 END) sales FROM per_entry GROUP BY day ORDER BY day`,
         ...args,
       ),
     );

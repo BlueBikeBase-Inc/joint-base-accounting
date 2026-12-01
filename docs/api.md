@@ -3,7 +3,7 @@
 |メソッドとパス（接頭辞 /api）|入力・結果|
 |---|---|
 |POST /auth/line、GET /me|idToken → HttpOnly/Secure/SameSite Cookie。meは本人IDと所属|
-|POST /members/join|空オブジェクト。初期状態はPENDING。再送時に最初の結果を返す|
+|POST /members/join|対象拠点の有効な招待コードを invite に指定。初期状態はPENDING。再送時に最初の結果を返す|
 |GET /members、POST /members/:id/approve・suspend・reject・leave・role|オーナー限定。expectedVersion、承認・権限変更時はrole|
 |GET/POST /policy|オーナー限定。変更はpolicy、expectedVersion。初回0、次版は直前版+1|
 |POST /purchases|item,quantity,store,purpose,estimate。PENDINGで申請し名簿・閾値・ルール版を保存|
@@ -50,3 +50,23 @@ GET /api/reports/monthly の name は科目名。summary/monthly は集計対象
 | GET /history/accounts | 履歴の絞り込み用。無効化された勘定も選択可 |
 
 履歴の共通フィルタは kind、account、from、to。日付範囲の両端を含む。証憑リンクは本人所有かつFINALに限定し、取得時にも既存の証憑認可を通す。変更イベントは transfer.submitted / voted / approved / rejected / cancelled / executed、ルール更新は transfer.rule。voted と rule はグループ通知の選択肢から除外。403は権限、409は版競合・資金不足・設定未完了等、422は証憑不足等を既存のエラーコードで識別する。
+
+## v0.5 権限・導入API
+
+パスは /api 配下。Web更新は既存のセッション・同一Origin・Idempotency-Keyを使用する。指定した拠点への所属・会員状態・ロール・利用状態をサーバーで検証する。運営者APIではサーバー側に付与された管理資格を検証する。
+
+| 操作 | 入出力・条件 |
+|---|---|
+| GET /me | 本人の所属に運用区分・利用状態を追加。退会・参加却下済み拠点を除外。platformAdmin は信頼済み資格から導出 |
+| GET /platform/workspaces | 運営者専用。名称・区分・状態・作成日時・版等。会計データは含まない |
+| POST /platform/workspaces | name、mode（TRIAL/LIVE）。発行者本人が初代OWNER。id、versionを返す |
+| POST /platform/workspaces/{id}/status | enabled、expectedVersion。停止・再開の結果と操作を保管。旧拠点の初版は0 |
+| POST /access-codes | OWNER限定。kind=LINK/INVITE。同じ種類の旧コードを取消し、新しいidと一度限りの平文codeを返す。同一キーの再送は同一idとcode=null。紛失時は新しいキーで再発行 |
+| GET /access-codes | 本人・対象拠点の期限内の未完了LINK受付だけを返す。秘密値を含まない |
+| POST /access-codes/{id}/inspect・confirm・cancel | 発行者である現役OWNER限定。inspectでLINEの在籍情報と表示名を照合。confirmは画面で確認したnameを送信（名称なしで在籍確認できた場合は空文字）。コード消費と初期非公開の連携を一括確定。消費済みの再操作は拒否 |
+| POST /line-groups/{id}/name | 現在の拠点の有効な連携についてLINEから表示名を再取得する。既存の解除・公開設定APIは継続 |
+| POST /members/join | 対象拠点ヘッダーとinviteが必要。単回使用。PENDINGで参加後、従来の承認操作を別途行う |
+
+旧GET /line-group-candidates と旧POST /line-groups は404。署名済みWebhookは完全一致する「会計連携 」と32桁の小文字16進コードだけを受付し、会計変更を行わない。発行・受付・確定・取消はcode.*、連携解除はgroup.unbindとして監査する。停止中は通常の会計・証憑・CSV・BOTを遮断する。管理者は運営APIから状態を確認できる。
+
+GET /history/calendar の各日行に sales、income、expense、net を追加。売上は収入登録時の監査区分が「売上」の元仕訳とその逆仕訳の収益寄与額。既存データで区分を特定できない収益は収益合計に含め、売上の内訳には推定加算しない。全行が確定仕訳単位で、日・種別・勘定の既存フィルタが適用される。

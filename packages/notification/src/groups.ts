@@ -12,7 +12,7 @@ export async function groupNotifications(
   send = fetch,
 ) {
   const select =
-    "SELECT d.retry_key,b.g,b.id,json_extract(o.event,'$.eventType') topic FROM line_group_deliveries d JOIN outbox o ON o.id=d.event JOIN line_group_bindings b ON b.id=d.binding AND b.w=o.w JOIN line_group_policies p ON p.binding=b.id WHERE d.event=? AND d.status='PENDING' AND b.ended_at IS NULL AND NOT EXISTS(SELECT 1 FROM line_group_departures x WHERE x.g=b.g AND x.last_leave>=b.approved_at) AND EXISTS(SELECT 1 FROM json_each(p.topics) WHERE value=json_extract(o.event,'$.eventType'))";
+    "SELECT d.retry_key,b.g,b.id,json_extract(o.event,'$.eventType') topic FROM line_group_deliveries d JOIN outbox o ON o.id=d.event JOIN line_group_bindings b ON b.id=d.binding AND b.w=o.w JOIN line_group_policies p ON p.binding=b.id WHERE EXISTS(SELECT 1 FROM workspace_directory wd WHERE wd.id=o.w AND wd.enabled=1) AND d.event=? AND d.status='PENDING' AND b.ended_at IS NULL AND NOT EXISTS(SELECT 1 FROM line_group_departures x WHERE x.g=b.g AND x.last_leave>=b.approved_at) AND EXISTS(SELECT 1 FROM json_each(p.topics) WHERE value=json_extract(o.event,'$.eventType'))";
   const candidates = await db.all<{ id: string }>(stmt(select, event));
   for (const c of candidates) {
     const row = await db.one<{
@@ -49,7 +49,15 @@ export async function groupNotifications(
           type: "box",
           layout: "vertical",
           contents: [
-            { type: "text", text: title[row.topic] },
+            {
+              type: "text",
+              wrap: true,
+              text: row.topic.endsWith(".submitted")
+                ? "新しい" +
+                  title[row.topic] +
+                  "があります。内容を確認して、賛同・反対の回答をお願いします。"
+                : title[row.topic],
+            },
             {
               type: "button",
               action: { type: "uri", label: "更新を確認", uri: link },

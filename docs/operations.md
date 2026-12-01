@@ -1,6 +1,8 @@
 # 導入・検証手順
 Node 24.22以降。npm ci、npm run web:build、npx wrangler d1 migrations apply joint-base-local --local、npm run dev。ジョブは npx wrangler dev -c wrangler.jobs.jsonc（本番では両Workerに同じ環境のD1/R2をバインド）。npm test はビルド後、SQLite・Miniflare・Chromium試験を実行。ブラウザは npx playwright-core install chromium、または CHROMIUM_PATH で指定する。
-## 管理者の初期設定
+v0.5の拠点発行・LINE連携・移行は [運営者向け手順](review-v0.5/operations.md) を参照。
+
+## 従来環境の初期設定
 1. 環境別にLINEチャネル・LIFF URL、D1、非公開R2、Queue・DLQを用意する。ローカル用IDを実環境へ流用しない。LINE_CHANNEL_ID、LINE_CHANNEL_SECRET、LINE_ACCESS_TOKENは対応するWorkerで設定。apps/web/public/config.json の liffId は公開値。PCでのリダイレクト先とopenid scopeを実機で確認。
 2. 検証済みLINEユーザーが一度ログインした後、管理者が本人とsubjectの対応を別経路で確認する。scripts/bootstrap.mjs は workspaceId,name,ownerMemberId,lineChannelId,verifiedSubject,accounts（id,name,kind の配列）のJSONから初期化SQLを生成する。レビュー後に単一D1バッチとして適用する。自己申告による最初のオーナー取得は受け付けない。
 3. 初期policyはNULL。承認対象・必要票・権限・口座・証憑要否を決定した拠点だけに設定。契約は packages/procurement/src/index.ts の Policy と検証関数。openingMembers は開始仕訳登録者の内部会員ID。期限・棄権・離脱・反対による打切り等を必要とする運用は対応する判定ロジックができるまで有効化しない。既存申請のルールは固定。

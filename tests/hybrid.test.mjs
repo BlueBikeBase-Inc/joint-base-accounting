@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
+import { issueCode, linkAction } from "../packages/group-admin/src/index.ts";
 import { fixture } from "./support.mjs";
 import { controller } from "../apps/line-bot/src/index.ts";
 import { verifySignature } from "../packages/identity/src/index.ts";
@@ -47,10 +48,17 @@ async function setup() {
     );
   }
   async function bind() {
-    await event("/help", {
+    const a = await f.actor(),
+      issued = await issueCode(f.db, a, "LINK", "test");
+    await event("会計連携 " + issued.code, {
       source: { type: "group", groupId: "C1", userId: "ann" },
     });
-    return (await f.run("bind", "", { groupId: "C1" })).id;
+    assert.match(replies.pop().text, /受付/);
+    const group = async () =>
+      Response.json({ groupId: "C1", groupName: "テストグループ" });
+    for (const op of ["inspect", "confirm"])
+      await linkAction(f.db, a, issued.id, op, "test", "fake", group);
+    return issued.id;
   }
   async function web(path, token = "aa", w = "north") {
     return handle(

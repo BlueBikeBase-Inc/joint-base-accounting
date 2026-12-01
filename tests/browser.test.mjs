@@ -90,8 +90,8 @@ test("モバイル画面から申請・別会員の投票・購入確定・取�
   await page.getByText("現在使えるお金").first().waitFor();
   async function shot(name) {
     if (!process.env.CAPTURE_REVIEW) return;
-    await mkdir("docs/review-v0.4", { recursive: true });
-    await page.screenshot({ path: "docs/review-v0.4/" + name + ".png" });
+    await mkdir("docs/review-v0.5", { recursive: true });
+    await page.screenshot({ path: "docs/review-v0.5/" + name + ".png" });
   }
   for (const [width, height] of [
     [320, 780],
@@ -302,6 +302,18 @@ test("モバイル画面から申請・別会員の投票・購入確定・取�
   await page.getByRole("button", { name: "確定仕訳を見る" }).click();
   await page.getByRole("heading", { name: "現金を預け入れ" }).waitFor();
   await shot("calendar-transfer");
+  await page.getByRole("button", { name: "ホーム", exact: true }).click();
+  const recent = page
+    .locator("article")
+    .filter({ has: page.getByRole("heading", { name: "最近の取引" }) });
+  await recent.locator(".expense").waitFor();
+  assert.match(await recent.locator(".expense").textContent(), /−/);
+  assert.match(
+    await recent.locator(".transfer").locator("..").textContent(),
+    /→/,
+  );
+  await recent.scrollIntoViewIfNeeded();
+  await shot("home-recent");
   const gid = crypto.randomUUID();
   db.raw
     .prepare(
@@ -392,6 +404,7 @@ test("モバイル画面から申請・別会員の投票・購入確定・取�
   await page.goto("https://account.test/?screen=incomes");
   await page.getByRole("heading", { name: "閲覧会員" }).waitFor();
   assert.equal(await page.locator("form").count(), 0);
+  db.raw.exec("update members set status='LEFT' where w='south' and id='bob'");
   for (const status of ["LEFT", "SUSPENDED", "PENDING"]) {
     db.raw
       .prepare("update members set status=? where w='north' and id='bob'")

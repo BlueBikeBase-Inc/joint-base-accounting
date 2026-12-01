@@ -1,3 +1,8 @@
+import {
+  issueCode,
+  linkAction,
+  refreshName,
+} from "../../../packages/group-admin/src/index.ts";
 import { controller } from "../../line-bot/src/index.ts";
 import { portal } from "../../../packages/portal/src/index.ts";
 import { errorMapping } from "../../../packages/contracts/src/index.ts";
@@ -13,6 +18,8 @@ import {
 import {
   actor,
   login,
+  platform,
+  isAdmin,
   authorize,
   readGate,
   join,
@@ -45,11 +52,19 @@ type Env = {
   LINE_LIFF_URL: string;
   LINE_BOT_DESTINATION: string;
   LINE_SAME_PROVIDER_LOGIN_CHANNEL?: string;
+  EVIDENCE_MAX_BYTES?: string;
+  EVIDENCE_MAX_FILES?: string;
+  EVIDENCE_HOURLY?: string;
   FILE_SCANNER?: { fetch(r: Request): Promise<Response> };
   RATE_LIMITER?: {
     limit(input: { key: string }): Promise<{ success: boolean }>;
   };
 };
+function configuredLimit(value: string | undefined, fallback: number) {
+  const n = Number(value ?? fallback);
+  requireThat(Number.isSafeInteger(n) && n >= 0, "POLICY_UNCONFIGURED");
+  return n;
+}
 function json(
   value: unknown,
   status = 200,
@@ -123,7 +138,7 @@ async function query(
 ) {
   const owner = [
     "line-groups",
-    "line-group-candidates",
+    "access-codes",
     "transfer-rules",
     "audit-logs",
     "members",
@@ -219,7 +234,7 @@ async function query(
     return json(
       await db.all(
         stmt(
-          "SELECT b.id,b.g,b.version,b.approved_by,b.approved_at,b.ended_at,b.ended_by,p.scopes,p.topics,EXISTS(SELECT 1 FROM line_group_departures d WHERE d.g=b.g AND d.last_leave>=b.approved_at) departed FROM line_group_bindings b JOIN line_group_policies p ON p.binding=b.id WHERE b.w=? AND " +
+          "SELECT b.id,b.g,(SELECT name FROM group_names WHERE binding=b.id) name,b.version,b.approved_by,b.approved_at,b.ended_at,b.ended_by,p.scopes,p.topics,EXISTS(SELECT 1 FROM line_group_departures d WHERE d.g=b.g AND d.last_leave>=b.approved_at) departed FROM line_group_bindings b JOIN line_group_policies p ON p.binding=b.id WHERE b.w=? AND " +
             gate.sql +
             " ORDER BY b.approved_at DESC",
           a.workspace,
@@ -227,14 +242,15 @@ async function query(
         ),
       ),
     );
-  if (path === "line-group-candidates")
+  if (path === "access-codes")
     return json(
       await db.all(
         stmt(
-          "SELECT o.g FROM line_group_observations o JOIN members m ON m.user=o.user WHERE m.w=? AND m.id=? AND o.observed>=(unixepoch()-600)*1000 AND " +
-            gate.sql,
-          a.workspace,
+          "SELECT id,kind,CASE WHEN state IN ('ISSUED','RECEIVED') AND expires<=unixepoch() THEN 'EXPIRED' ELSE state END state,g,name,expires FROM access_codes WHERE issuer=? AND w=? AND kind='LINK' AND state IN ('ISSUED','RECEIVED') AND expires>unixepoch() AND " +
+            gate.sql +
+            " ORDER BY created DESC",
           a.member,
+          a.workspace,
           ...gate.args,
         ),
       ),
@@ -410,20 +426,32 @@ export async function handle(r: Request, env: Env, db = d1(env.DB)) {
       });
     }
     const u = await user(db, r);
+    if (path.startsWith("/api/platform/") && (post || r.method === "GET"))
+      return json(
+        await platform(
+          db,
+          u,
+          path.slice(5),
+          post ? await body(r) : null,
+          post ? string(r.headers.get("idempotency-key")) : "",
+        ),
+      );
     if (!post && r.method === "GET" && path === "/api/me")
       return json({
         userId: u.id,
+        platformAdmin: await isAdmin(db, u),
         memberships: await db.all(
           stmt(
-            "SELECT m.w,m.id,m.status,m.role,w.name FROM members m JOIN workspaces w ON w.id=m.w WHERE m.user=?",
+            "SELECT m.w,m.id,m.status,m.role,w.name,w.mode,w.enabled FROM members m JOIN workspace_directory w ON w.id=m.w WHERE m.user=? AND m.status NOT IN ('LEFT','REJECTED') AND EXISTS(SELECT 1 FROM sessions s WHERE s.user=m.user AND s.hash=? AND s.revoked IS NULL AND s.expires>unixepoch())",
             u.id,
+            u.hash,
           ),
         ),
       });
     if (r.method === "GET" && path.startsWith("/api/portal/")) {
       const row = await db.one<{ workspace: string }>(
         stmt(
-          "SELECT b.w workspace FROM line_group_bindings b JOIN members m ON m.w=b.w WHERE b.id=? AND b.ended_at IS NULL AND NOT EXISTS(SELECT 1 FROM line_group_departures d WHERE d.g=b.g AND d.last_leave>=b.approved_at) AND m.user=? AND m.status='ACTIVE' AND EXISTS(SELECT 1 FROM sessions WHERE hash=? AND expires>unixepoch() AND revoked IS NULL)",
+          "SELECT b.w workspace FROM line_group_bindings b JOIN members m ON m.w=b.w WHERE EXISTS(SELECT 1 FROM workspace_directory wd WHERE wd.id=b.w AND wd.enabled=1) AND b.id=? AND b.ended_at IS NULL AND NOT EXISTS(SELECT 1 FROM line_group_departures d WHERE d.g=b.g AND d.last_leave>=b.approved_at) AND m.user=? AND m.status='ACTIVE' AND m.role IN ('OWNER','OPERATOR') AND EXISTS(SELECT 1 FROM sessions WHERE hash=? AND expires>unixepoch() AND revoked IS NULL)",
           path.slice(12),
           u.id,
           u.hash,
@@ -460,7 +488,7 @@ export async function handle(r: Request, env: Env, db = d1(env.DB)) {
     const w = string(r.headers.get("X-Workspace-Id"));
     if (post && path === "/api/members/join") {
       const b = await body(r);
-      requireThat(Object.keys(b).length === 0);
+      requireThat(typeof b.invite === "string", "PERMISSION_DENIED");
       return json(
         await join(
           db,
@@ -468,6 +496,7 @@ export async function handle(r: Request, env: Env, db = d1(env.DB)) {
           u,
           string(r.headers.get("idempotency-key")),
           requestId,
+          b.invite,
         ),
       );
     }
@@ -478,6 +507,42 @@ export async function handle(r: Request, env: Env, db = d1(env.DB)) {
     if (r.method === "GET") return await query(db, a, route, url, requestId);
     requireThat(post, "RESOURCE_NOT_FOUND");
     const key = string(r.headers.get("idempotency-key"));
+    if (route === "access-codes") {
+      const b = await body(r);
+      requireThat(b.kind === "LINK" || b.kind === "INVITE");
+      return json(await issueCode(db, a, b.kind, requestId, key));
+    }
+    const groupName = route.match(/^line-groups\/([^/]+)\/name$/);
+    if (groupName)
+      return json(
+        await refreshName(db, a, groupName[1], env.LINE_ACCESS_TOKEN),
+      );
+    const link = route.match(
+      /^access-codes\/([^/]+)\/(cancel|inspect|confirm)$/,
+    );
+    if (link) {
+      const displayedName =
+        link[2] === "confirm" ? (await body(r)).name : undefined;
+      if (link[2] === "confirm") requireThat(typeof displayedName === "string");
+      if (link[2] !== "cancel")
+        requireThat(
+          !!env.LINE_CHANNEL_ID &&
+            env.LINE_SAME_PROVIDER_LOGIN_CHANNEL === env.LINE_CHANNEL_ID,
+          "PERMISSION_DENIED",
+        );
+      return json(
+        await linkAction(
+          db,
+          a,
+          link[1],
+          link[2],
+          requestId,
+          env.LINE_ACCESS_TOKEN,
+          fetch,
+          displayedName as string | undefined,
+        ),
+      );
+    }
     if (route === "evidence")
       return json(
         await upload(
@@ -502,6 +567,11 @@ export async function handle(r: Request, env: Env, db = d1(env.DB)) {
                 );
               }
             : undefined,
+          {
+            bytes: configuredLimit(env.EVIDENCE_MAX_BYTES, 1073741824),
+            files: configuredLimit(env.EVIDENCE_MAX_FILES, 10000),
+            hourly: configuredLimit(env.EVIDENCE_HOURLY, 100),
+          },
         ),
       );
     const m =
@@ -515,7 +585,6 @@ export async function handle(r: Request, env: Env, db = d1(env.DB)) {
       (m && route.startsWith("transfers/") ? "transfer-" + m[2] : m?.[2]) ??
       (
         {
-          "line-groups": "bind",
           policy: "configure",
           purchases: "submit",
           transfers: "transfer-submit",

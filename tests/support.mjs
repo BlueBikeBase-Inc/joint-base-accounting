@@ -18,7 +18,7 @@ export function adapt(raw) {
     },
   };
 }
-export async function fixture(file = ":memory:") {
+export async function fixture(file = ":memory:", schemaVersion = 5) {
   const raw = new DatabaseSync(file);
   raw.exec(
     "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000",
@@ -38,6 +38,13 @@ export async function fixture(file = ":memory:") {
       "utf8",
     ),
   );
+  if (schemaVersion >= 5)
+    raw.exec(
+      readFileSync(
+        new URL("../migrations/0004_workspaces.sql", import.meta.url),
+        "utf8",
+      ),
+    );
   const db = adapt(raw),
     policy = {
       version: 1,

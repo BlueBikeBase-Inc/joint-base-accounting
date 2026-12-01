@@ -97,8 +97,23 @@ export function balances(
             recent.map((r, i) => (
               <div className="tx" key={i}>
                 <small>{r.day}</small>
-                <span>{jp(r.source)}</span>
-                <b>{yen(r.amount)}</b>
+                <span>{r.direction || jp(r.source)}</span>
+                <b
+                  className={
+                    r.source === "PURCHASE"
+                      ? "expense"
+                      : r.source === "TRANSFER"
+                        ? "transfer"
+                        : ""
+                  }
+                >
+                  {r.source === "PURCHASE"
+                    ? "−"
+                    : r.source === "INCOME"
+                      ? "+"
+                      : ""}
+                  {yen(r.amount)}
+                </b>
               </div>
             ))
           ) : (

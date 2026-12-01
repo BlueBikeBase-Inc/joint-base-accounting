@@ -92,6 +92,17 @@ export async function calendar(root, { api, form, allRows, navigate, focus }) {
     heading.textContent = month.replace("-", "年") + "月";
     grid.replaceChildren();
     list.replaceChildren(node("h2", day + " の取引"));
+    const total = counts.find((r) => r.day === day);
+    const totals = node("div");
+    totals.className = "daily-totals";
+    for (const [key, label] of [
+      ["sales", "売上（収益の内訳）"],
+      ["income", "収益"],
+      ["expense", "費用"],
+      ["net", "差引"],
+    ])
+      totals.append(node("span", label + " " + money(total?.[key] ?? 0)));
+    list.append(totals);
     for (const s of "月火水木金土日") grid.append(node("span", s));
     const start = new Date(month + "-01T00:00:00Z");
     for (let n = 0; n < (start.getUTCDay() + 6) % 7; n++)
@@ -109,7 +120,13 @@ export async function calendar(root, { api, form, allRows, navigate, focus }) {
         b = button(String(n), () => select(date));
       b.setAttribute("aria-label", date + " " + count + "件");
       b.setAttribute("aria-pressed", String(date === day));
-      if (count) b.append(node("small", count + "件"));
+      if (count) {
+        const net = counts.find((r) => r.day === date).net;
+        b.append(
+          node("small", count + "件"),
+          node("small", (net > 0 ? "+" : "") + net.toLocaleString("ja-JP")),
+        );
+      }
       grid.append(b);
     }
     if (!entries.length) list.append(node("p", "該当する取引はありません。"));

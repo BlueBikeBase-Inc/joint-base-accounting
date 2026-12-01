@@ -1,6 +1,8 @@
 const errors: Record<string, string> = {
   INSUFFICIENT_AVAILABLE_FUNDS:
     "利用可能額が不足しています。この投票と予約は登録されていません。",
+  RATE_LIMITED:
+    "利用上限に達しました。時間をおいて再試行するか、拠点の管理者に確認してください。",
   INVALID_INPUT: "入力内容を確認してください。",
   MEMBERSHIP_NOT_APPROVED: "拠点の承認をお待ちください。",
   PERMISSION_DENIED: "この操作の権限がありません。",

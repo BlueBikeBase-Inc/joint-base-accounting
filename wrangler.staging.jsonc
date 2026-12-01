@@ -1,4 +1,5 @@
 {
+  "ratelimits":[{"name":"RATE_LIMITER","namespace_id":"5102","simple":{"limit":240,"period":60}}],
   "name": "joint-base-staging",
   "main": "apps/api/src/index.ts",
   "compatibility_date": "2025-11-01",

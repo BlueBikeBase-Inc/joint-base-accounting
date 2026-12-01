@@ -61,7 +61,11 @@ export async function controller(
     }
     if (e.type !== "message" || e.message?.type !== "text") continue;
     const cmd = parse(e.message.text);
-    if (!cmd || !(await port.claim(id, group, user ?? "", correlation)))
+    const code = /^会計連携 ([0-9a-f]{32})$/.exec(e.message.text ?? "")?.[1];
+    if (
+      (!cmd && !code) ||
+      !(await port.claim(id, group, user ?? "", correlation))
+    )
       continue;
     try {
       if (!user || !e.replyToken) {
@@ -75,21 +79,37 @@ export async function controller(
         timestamp: e.timestamp,
       };
       const help = cmd === registry.get("/help");
-      if (help) await port.observe(principal);
-      const result = await port.read(principal, cmd.query, correlation);
-      if (!result) {
+      let message;
+      if (code) {
+        if (!(await port.receive(principal, code, correlation))) {
+          await port.finish(id, "DENIED");
+          continue;
+        }
+        message = {
+          type: "text",
+          text: "受付しました。発行した方は会計画面で対象グループを確認してください。",
+        };
+      } else if (cmd) {
+        const result = await port.read(principal, cmd.query, correlation);
+        if (result)
+          message = present(
+            cmd.label,
+            deepLink(c.liff, cmd.screen, result.binding),
+            cmd.query,
+            result.data,
+            help,
+            (screen) => deepLink(c.liff, screen, result.binding),
+          );
+        else if (help && (await port.unbound(group)))
+          message = {
+            type: "text",
+            text: "このグループはまだ会計拠点と連携されていません。管理者に初期設定を依頼してください。",
+          };
+      }
+      if (!message || !c.accessToken) {
         await port.finish(id, "DENIED");
         continue;
       }
-      requireThat(c.accessToken && c.liff, "POLICY_UNCONFIGURED");
-      const message = present(
-        cmd.label,
-        deepLink(c.liff, cmd.screen, result.binding),
-        cmd.query,
-        result.data,
-        help,
-        (screen) => deepLink(c.liff, screen, result.binding),
-      );
       const response = await send("https://api.line.me/v2/bot/message/reply", {
         method: "POST",
         headers: {

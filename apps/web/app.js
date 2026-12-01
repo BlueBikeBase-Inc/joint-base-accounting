@@ -19,6 +19,12 @@ import { balances } from "./src/balances.jsx";
 import { transferScreen, transferRules } from "./src/transfers.js";
 import { botPreview } from "./src/bot-preview.js";
 import { calendar } from "./src/calendar.js";
+import {
+  platformPage,
+  modeLabel,
+  codeButton,
+  linkPanel,
+} from "./src/workspaces.js";
 let linkedPurchase = null,
   linkedTransfer = null;
 let workspace = "",
@@ -27,6 +33,7 @@ let workspace = "",
   page = "",
   generation = 0;
 const titles = {
+  platform: "サービス運営",
   dashboard: "ホーム",
   more: "その他",
   purchases: "購入申請",
@@ -49,6 +56,21 @@ async function pages(api, route) {
     rows.push(...batch);
     if (batch.length < 100) return rows;
   }
+}
+function joinForm(root) {
+  form(
+    root,
+    "招待から参加申請",
+    [
+      ["w", "招待された拠点ID"],
+      ["invite", "招待コード"],
+    ],
+    async (b, k) => {
+      await createClient(() => b.w)("members/join", { invite: b.invite }, k);
+      workspace = b.w;
+      history.replaceState(null, "", location.pathname);
+    },
+  );
 }
 function form(container, title, fields, action) {
   const f = node("form");
@@ -91,6 +113,7 @@ function form(container, title, fields, action) {
     busy = false,
     confirmed = null;
   f.oninput = () => {
+    f.dataset.dirty = "true";
     key = crypto.randomUUID();
     confirmed = null;
   };
@@ -144,6 +167,7 @@ function form(container, title, fields, action) {
       await refresh();
       by("message").textContent = "登録しました。";
     } catch (error) {
+      if (!f.isConnected || context !== workspace) return;
       by("message").textContent =
         error instanceof TypeError
           ? "通信に失敗しました。同じ内容で再送できます。"
@@ -160,7 +184,20 @@ function form(container, title, fields, action) {
 async function render(root, view, workspace) {
   const api = createClient(() => workspace),
     allRows = (route) => pages(api, route);
-  if (view === "dashboard") {
+  if (view === "platform") {
+    if (
+      membership?.enabled &&
+      membership?.status === "ACTIVE" &&
+      membership?.role !== "VIEWER"
+    )
+      root.append(
+        button("現在の拠点へ戻る", () => {
+          history.replaceState(null, "", location.pathname);
+          return refresh();
+        }),
+      );
+    await platformPage(root, api, form);
+  } else if (view === "dashboard") {
     const [funds, pending, monthly, recent] = await Promise.all([
       api(view),
       api("summary/pending"),
@@ -176,6 +213,10 @@ async function render(root, view, workspace) {
       navigate,
     );
   } else if (view === "more") {
+    const invites = node("details");
+    invites.append(node("summary", "別の拠点への参加"));
+    joinForm(invites);
+    root.append(invites);
     for (const [category, items] of [
       ["会計・帳簿", ["incomes", "reports", "advances"]],
       ["証憑・照合", ["evidence"]],
@@ -245,20 +286,7 @@ async function render(root, view, workspace) {
       (await api(view)).map((e) => [jst(e.at), e.action, e.actor, e.target]),
     );
   } else if (view === "line-groups") {
-    const choices = (await api("line-group-candidates")).map((x) => [x.g, x.g]);
-    root.append(
-      node(
-        "p",
-        "連携先のグループで /help を送信すると、10分間ここに候補が表示されます。",
-      ),
-    );
-    if (choices.length)
-      form(
-        root,
-        "グループを連携",
-        [["groupId", "候補グループ", "", choices]],
-        (b, k) => api(view, b, k),
-      );
+    await linkPanel(root, api, membership, () => show(view));
     const topics = [
       "transfer.submitted",
       "transfer.approved",
@@ -279,7 +307,10 @@ async function render(root, view, workspace) {
     for (const row of await api(view)) {
       const card = node("article");
       card.append(
-        node("h2", row.g),
+        node(
+          "h2",
+          row.name || "グループ名を取得できません（…" + row.g.slice(-8) + "）",
+        ),
         node(
           "p",
           row.ended_at
@@ -289,7 +320,17 @@ async function render(root, view, workspace) {
               : "連携中",
         ),
       );
+      const ids = node("details");
+      ids.append(node("summary", "グループID"), node("code", row.g));
+      card.append(ids);
       if (!row.ended_at) {
+        if (!row.departed)
+          card.append(
+            button("グループ名を更新", async () => {
+              await api(view + "/" + row.id + "/name", {}, crypto.randomUUID());
+              if (card.isConnected) await show(view);
+            }),
+          );
         card.append(
           node("p", "公開内容は未登録者を含むグループ全員に表示されます。"),
           node(
@@ -375,9 +416,14 @@ async function render(root, view, workspace) {
       allRows("members"),
       allRows("accounts"),
     ]);
-    policyForm(root, value, members, accounts, form, api);
+    const rules = node("details");
+    rules.open = true;
+    rules.append(node("summary", "購入申請ルール"));
+    root.append(rules);
+    policyForm(rules, value, members, accounts, form, api);
     await transferRules(root, { form, api, members, accounts });
   } else if (view === "members") {
+    codeButton(root, api, "INVITE", workspace);
     for (const m of await api("members")) {
       const c = node("article");
       c.append(node("p", m.label + "　" + jp(m.role) + "　" + jp(m.status)));
@@ -553,8 +599,10 @@ async function render(root, view, workspace) {
 }
 const admins = ["line-groups", "policy", "members", "audit-logs"];
 function allowed(view) {
+  if (view === "platform") return me?.platformAdmin === true;
   return (
-    membership?.status === "ACTIVE" &&
+    membership?.enabled &&
+    membership.status === "ACTIVE" &&
     membership.role !== "VIEWER" &&
     (!admins.includes(view) || membership.role === "OWNER")
   );
@@ -580,9 +628,16 @@ async function show(view) {
   by("content").firstElementChild?.dispose?.();
   page = view;
   const current = ++generation;
+  by("workspace-context").textContent =
+    view === "platform"
+      ? "サービス全体"
+      : membership
+        ? membership.name + " · " + modeLabel(membership.mode)
+        : "";
   by("title").textContent = titles[view];
   by("title").focus();
-  by("role").textContent = jp(membership?.role);
+  by("role").textContent =
+    view === "platform" ? "サービス運営者" : jp(membership?.role);
   by("nav")
     .querySelectorAll("button")
     .forEach((n) =>
@@ -620,6 +675,7 @@ async function refresh() {
   by("content").firstElementChild?.dispose?.();
   by("content").replaceChildren();
   by("nav").replaceChildren();
+  by("workspace-context").textContent = "";
   by("role").textContent = "";
   if (
     !new URL(location.href).searchParams.has("screen") &&
@@ -666,10 +722,15 @@ async function refresh() {
         location.href,
       );
   }
+  by("platform").hidden = !me.platformAdmin;
+  by("platform").onclick = () => navigate("platform");
   const selector = by("workspace");
   selector.replaceChildren();
   for (const m of me.memberships) {
-    const option = node("option", m.name);
+    const option = node(
+      "option",
+      m.name + " · " + modeLabel(m.mode) + (m.enabled ? "" : " · 停止中"),
+    );
     option.value = m.w;
     selector.append(option);
   }
@@ -678,6 +739,13 @@ async function refresh() {
   selector.value = workspace;
   selector.hidden = !workspace;
   selector.onchange = () => {
+    if (
+      by("content").querySelector("form[data-dirty]") &&
+      !window.confirm("未保存の入力を破棄して拠点を切り替えますか？")
+    ) {
+      selector.value = workspace;
+      return;
+    }
     linkedTransfer = null;
     linkedPurchase = null;
     workspace = selector.value;
@@ -686,16 +754,24 @@ async function refresh() {
     refresh().catch((e) => (by("message").textContent = e.message));
   };
   membership = me.memberships.find((m) => m.w === workspace);
+  by("workspace-context").textContent = membership
+    ? membership.name + " · " + modeLabel(membership.mode)
+    : "";
   by("nav").replaceChildren();
   by("content").replaceChildren();
+  if (page === "platform" && me.platformAdmin) {
+    await show("platform");
+    return;
+  }
+  if (membership && !membership.enabled) {
+    by("title").textContent = "利用停止中";
+    return;
+  }
   if (membership?.status !== "ACTIVE") {
     by("title").textContent = "拠点参加";
     if (membership)
       by("content").append(node("p", "会員状態　" + jp(membership.status)));
-    form(by("content"), "参加申請", [["w", "拠点ID"]], async (b, k) => {
-      await createClient(() => b.w)("members/join", {}, k);
-      workspace = b.w;
-    });
+    joinForm(by("content"));
     return;
   }
   if (membership.role === "VIEWER") {
@@ -703,6 +779,11 @@ async function refresh() {
     by("content").append(
       node("p", "この拠点で閲覧できる項目はまだ設定されていません。"),
     );
+    const invite = button("別の拠点の招待を利用", () => {
+      invite.remove();
+      joinForm(by("content"));
+    });
+    by("content").append(invite);
     return;
   }
   for (const [key, title] of [

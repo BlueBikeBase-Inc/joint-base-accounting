@@ -156,7 +156,12 @@ test("参加・オーナー承認・再送の結果を検証", async () => {
       {},
       t.db,
     );
-  const joined = await (await post("members/join", "bb", {}, "J")).json();
+  const { code: invite } = await (
+    await post("access-codes", "aa", { kind: "INVITE" }, "issue")
+  ).json();
+  const joined = await (
+    await post("members/join", "bb", { invite }, "J")
+  ).json();
   assert.equal(joined.status, "PENDING");
   const approved = await post(
     "members/" + joined.id + "/approve",
@@ -166,10 +171,10 @@ test("参加・オーナー承認・再送の結果を検証", async () => {
   );
   assert.equal(approved.status, 200);
   assert.deepEqual(
-    await (await post("members/join", "bb", {}, "J")).json(),
+    await (await post("members/join", "bb", { invite }, "J")).json(),
     joined,
   );
-  assert.equal(t.scalar("SELECT count(*) FROM audit WHERE w='new'"), 2);
+  assert.equal(t.scalar("SELECT count(*) FROM audit WHERE w='new'"), 3);
 });
 test("ルール変更はオーナーのみ、版競合を拒否し既存申請を保存", async () => {
   const t = await fixture();

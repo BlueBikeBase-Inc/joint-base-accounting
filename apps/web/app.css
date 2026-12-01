@@ -366,3 +366,45 @@ summary {
   border-radius: 6px;
   padding: 8px;
 }
+
+header {
+  flex-wrap: wrap;
+}
+#workspace {
+  max-width: 100%;
+  min-width: 0;
+}
+#platform {
+  font-size: 0.85rem;
+}
+article,
+code,
+summary,
+h1,
+h2 {
+  overflow-wrap: anywhere;
+}
+.tx .expense {
+  color: #9e3135;
+}
+.tx .transfer {
+  color: #195a92;
+}
+.calendar small {
+  overflow-wrap: anywhere;
+}
+.daily-totals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6em;
+}
+
+#workspace-context {
+  display: block;
+  color: #435b72;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+[hidden] {
+  display: none !important;
+}

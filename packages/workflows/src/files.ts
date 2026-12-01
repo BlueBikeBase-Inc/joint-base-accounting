@@ -17,6 +17,7 @@ export async function upload(
   bytes: ArrayBuffer,
   requestId: string,
   scan?: (bytes: ArrayBuffer, mime: string) => Promise<boolean>,
+  quota = { bytes: 1073741824, files: 10000, hourly: 100 },
 ) {
   await db.commit([authorize(a)]);
   string(key);
@@ -61,6 +62,19 @@ export async function upload(
   // The intent is durable before object storage is touched. Retries share identical bytes and key.
   await db.commit([
     authorize(a),
+    guard(
+      "EXISTS(SELECT 1 FROM evidence WHERE w=? AND id=?) OR (SELECT coalesce(sum(size),0)+?<=? AND count(*)<? AND count(*) FILTER(WHERE unixepoch(created)>unixepoch()-3600)<? FROM evidence WHERE w=? AND status!='QUARANTINE')",
+      [
+        a.workspace,
+        id,
+        bytes.byteLength,
+        quota.bytes,
+        quota.files,
+        quota.hourly,
+        a.workspace,
+      ],
+      "RATE_LIMITED",
+    ),
     stage(a, id, objectKey, sha, mime, bytes.byteLength, at),
   ]);
   const row = await read();
@@ -122,6 +136,7 @@ export async function download(
   requireThat(f, "RESOURCE_NOT_FOUND");
   const obj = await bucket.get(f.object_key);
   requireThat(obj, "RESOURCE_NOT_FOUND");
+  await db.commit([authorize(a)]);
   return new Response(obj.body, {
     headers: {
       "content-type": f.mime,

@@ -39,6 +39,7 @@ export interface EventEnvelope<T> {
   payload: T;
 }
 export const statuses: Record<string, number> = {
+  RATE_LIMITED: 429,
   INVALID_INPUT: 400,
   AUTHENTICATION_REQUIRED: 401,
   MEMBERSHIP_NOT_APPROVED: 403,

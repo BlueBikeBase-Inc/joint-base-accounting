@@ -6,7 +6,7 @@ import {
 } from "../../contracts/src/index.ts";
 import { digest, requireThat, string } from "../../shared-kernel/src/index.ts";
 const active =
-  "SELECT 1 FROM members m JOIN sessions s ON s.user=m.user WHERE m.w=? AND m.id=? AND s.hash=? AND m.status='ACTIVE' AND s.revoked IS NULL AND s.expires>unixepoch()";
+  "SELECT 1 FROM members m JOIN sessions s ON s.user=m.user WHERE EXISTS(SELECT 1 FROM workspace_directory wd WHERE wd.id=m.w AND wd.enabled=1) AND m.w=? AND m.id=? AND s.hash=? AND m.status='ACTIVE' AND s.revoked IS NULL AND s.expires>unixepoch()";
 export function authorize(a: Actor, owner = false) {
   return guard(
     "EXISTS(" +
@@ -21,7 +21,7 @@ export async function actor(db: Store, w: string, token: string) {
   const session = await digest(token);
   const m = await db.one<{ id: string }>(
     stmt(
-      "SELECT m.id FROM members m JOIN sessions s ON s.user=m.user WHERE m.w=? AND s.hash=? AND s.revoked IS NULL AND s.expires>unixepoch() AND m.status='ACTIVE'",
+      "SELECT m.id FROM members m JOIN sessions s ON s.user=m.user WHERE EXISTS(SELECT 1 FROM workspace_directory wd WHERE wd.id=m.w AND wd.enabled=1) AND m.w=? AND s.hash=? AND s.revoked IS NULL AND s.expires>unixepoch() AND m.status='ACTIVE'",
       w,
       session,
     ),
@@ -117,8 +117,10 @@ export async function join(
   u: { id: string; hash: string },
   key: string,
   requestId: string,
+  invite: string,
 ) {
   requireThat(key.length <= 128);
+  const hash = await digest(invite);
   const session = guard(
     "EXISTS(SELECT 1 FROM sessions WHERE hash=? AND user=? AND expires>unixepoch() AND revoked IS NULL)",
     [u.hash, u.id],
@@ -127,9 +129,20 @@ export async function join(
   await db.commit([
     session,
     guard(
-      "EXISTS(SELECT 1 FROM workspaces WHERE id=?)",
+      "EXISTS(SELECT 1 FROM workspace_directory WHERE id=? AND enabled=1)",
       [w],
       "PERMISSION_DENIED",
+    ),
+    guard(
+      "EXISTS(SELECT 1 FROM access_codes c JOIN members m ON m.w=c.w AND m.id=c.issuer WHERE c.hash=? AND c.w=? AND c.kind='INVITE' AND c.issued_by=m.user AND m.role='OWNER' AND m.status='ACTIVE' AND ((c.state='ISSUED' AND c.expires>unixepoch() AND NOT EXISTS(SELECT 1 FROM members WHERE w=c.w AND user=?)) OR (c.state='USED' AND c.g=? AND EXISTS(SELECT 1 FROM join_results WHERE w=c.w AND user=? AND key=?))))",
+      [hash, w, u.id, u.id, u.id, key],
+      "PERMISSION_DENIED",
+    ),
+    stmt(
+      "UPDATE access_codes SET state='USED',g=? WHERE hash=? AND w=? AND state='ISSUED'",
+      u.id,
+      hash,
+      w,
     ),
     stmt(
       "INSERT INTO members(w,id,user,role,status) VALUES(?,?,?,'VIEWER','PENDING') ON CONFLICT(w,user) DO NOTHING",
@@ -171,3 +184,4 @@ export async function join(
 
 export { webhook, verifySignature } from "./webhook.ts";
 export const operatingRole = "role IN ('OWNER','OPERATOR')";
+export { platform, isAdmin } from "./platform.ts";

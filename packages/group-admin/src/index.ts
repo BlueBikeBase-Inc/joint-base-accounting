@@ -26,33 +26,7 @@ export function groupCommand(
   id: string,
   b: Record<string, unknown>,
 ): { plan: Statement[]; version: number } {
-  if (op === "bind") {
-    const group = string(b.groupId);
-    return {
-      version: 1,
-      plan: [
-        guard(
-          "EXISTS(SELECT 1 FROM line_group_observations o JOIN members m ON m.user=o.user WHERE m.w=? AND m.id=? AND o.g=? AND o.observed>=(unixepoch()-600)*1000)",
-          [a.workspace, a.member, group],
-          "PERMISSION_DENIED",
-        ),
-        guard(
-          "NOT EXISTS(SELECT 1 FROM line_group_bindings WHERE g=? AND ended_at IS NULL)",
-          [group],
-          "VERSION_CONFLICT",
-        ),
-        stmt(
-          "INSERT INTO line_group_bindings(id,g,w,approved_by,approved_at) VALUES(?,?,?,?,?)",
-          id,
-          group,
-          a.workspace,
-          a.member,
-          Date.now(),
-        ),
-        stmt("INSERT INTO line_group_policies(binding) VALUES(?)", id),
-      ],
-    };
-  }
+  requireThat(op === "unbind" || op === "group-policy", "PERMISSION_DENIED");
   const v = positive(b.expectedVersion);
   const plan = [
     stmt(
@@ -82,3 +56,4 @@ export function groupCommand(
     );
   return { plan, version: v + 1 };
 }
+export { issueCode, linkAction, refreshName } from "./codes.ts";
