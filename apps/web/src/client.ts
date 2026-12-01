@@ -19,7 +19,10 @@ export function createClient(workspace: () => string) {
     key?: string,
     raw = false,
   ): Promise<T> {
-    const headers: Record<string, string> = { "X-Workspace-Id": workspace() };
+    const headers: Record<string, string> = {
+      "X-Workspace-Id": workspace(),
+      "X-Group-Entry": sessionStorage.getItem("group-entry") ?? "",
+    };
     if (body !== undefined) {
       headers["Idempotency-Key"] = key ?? "";
       headers["content-type"] = raw

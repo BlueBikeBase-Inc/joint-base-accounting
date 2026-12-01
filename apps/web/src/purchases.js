@@ -22,13 +22,13 @@ const states = {
 };
 export async function purchases(
   root,
-  { form, api, allRows, membership, linkedPurchase },
+  { form, api, allRows, membership, can, linkedPurchase },
 ) {
   const view = "purchases";
-  const accounts = await allRows("accounts");
+  const accounts = can("accounts") ? await allRows("accounts") : [];
   const create = node("details");
   create.append(node("summary", "新規購入申請"));
-  root.append(create);
+  if (can("submit") && membership.phase === "ACTIVE") root.append(create);
   form(
     create,
     "購入するもの",
@@ -86,7 +86,7 @@ export async function purchases(
           "必要票数に到達しました。資金予約が成立するまで購入を確定できません。",
         ),
       );
-    if (p.status === "PENDING" && p.canVote)
+    if (p.status === "PENDING" && p.canVote && can("vote"))
       form(
         c,
         "投票",
@@ -98,6 +98,7 @@ export async function purchases(
           api(path + "vote", { ...v, ...b, comment: b.comment || null }, k),
       );
     if (
+      can("cancel") &&
       policy.cancel.includes(membership.id) &&
       ["APPROVED", "PENDING", "DRAFT"].includes(p.status)
     )
@@ -110,7 +111,11 @@ export async function purchases(
         ],
         (b, k) => api(path + "cancel", { ...v, ...b, note: b.note || null }, k),
       );
-    if (p.status === "APPROVED" && policy.complete.includes(membership.id)) {
+    if (
+      p.status === "APPROVED" &&
+      can("complete") &&
+      policy.complete.includes(membership.id)
+    ) {
       const completion = form(
         c,
         "購入確定",

@@ -18,7 +18,7 @@ export function adapt(raw) {
     },
   };
 }
-export async function fixture(file = ":memory:", schemaVersion = 6) {
+export async function fixture(file = ":memory:", schemaVersion = 7) {
   const raw = new DatabaseSync(file);
   raw.exec(
     "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000",
@@ -107,6 +107,13 @@ export async function fixture(file = ":memory:", schemaVersion = 6) {
         .prepare("insert into accounts values(?,?,?,?,1)")
         .run(w, id, id, kind);
   }
+  if (schemaVersion >= 7)
+    raw.exec(
+      readFileSync(
+        new URL("../migrations/0006_user_accounts.sql", import.meta.url),
+        "utf8",
+      ),
+    );
   const actor = async (m = "ann", w = "north") => ({
     workspace: w,
     member: m,

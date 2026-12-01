@@ -1,0 +1,5 @@
+digraph system {
+rankdir=TB; graph [bgcolor="white",pad=.2]; node [shape=box,style="rounded,filled",fontname="sans-serif",fillcolor="#edf5f5"]; edge [color="#395d64"];
+line[label="LINE group / Messaging API"]; web[label="LIFF / Web"]; api[label="API + identity"]; bot[label="Webhook + portal"]; group[label="group-admin"]; workflow[label="workflows"]; domain[label="accounting / procurement / treasury"]; store[label="Store / D1"]; query[label="queries / evidence / reconciliation"]; files[label="R2"]; job[label="Outbox / Queues / Jobs"];
+line->bot; web->api; api->line[label=" membership"]; api->group; api->workflow; api->query; workflow->domain; domain->store; group->store; bot->store; query->store; query->files; store->job; job->line[label=" notify"];
+}

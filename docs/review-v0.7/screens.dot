@@ -1,0 +1,3 @@
+digraph screens {
+graph [pad=.2]; node [shape=box,style="rounded,filled",fillcolor="#eef5fa"]; entry[label="会計を開く"]; list[label="所属確認・グループの会計一覧"]; new[label="会計名・種類の入力"]; join[label="参加申請"]; wait[label="オーナーが操作権限を選び承認"]; dash[label="選択した会計"]; manage[label="精算・終了"]; transfer[label="相手会計・主体・金額を確認"]; accept[label="受取側が確認"]; post[label="両帳簿に記帳"]; close[label="精算中 → 終了"]; entry->list; list->new; list->join; join->wait; wait->dash;new->dash;list->dash[label="参加中"];dash->manage;manage->transfer;transfer->accept[label="別オーナー"];accept->post;transfer->post[label="兼任"];manage->close;
+}

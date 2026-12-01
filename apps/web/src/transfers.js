@@ -2,12 +2,15 @@ import { node, button, money, jst } from "./ui.js";
 import { jp, instantJST } from "./labels.ts";
 export async function transferScreen(
   root,
-  { form, api, allRows, membership, linked, navigate },
+  { form, api, allRows, membership, can, linked, navigate },
 ) {
-  const funds = (await allRows("accounts")).filter((x) => x.kind === "FUND");
-  root.append(button("購入申請へ", () => navigate("purchases")));
+  const funds = (can("accounts") ? await allRows("accounts") : []).filter(
+    (x) => x.kind === "FUND",
+  );
+  if (can("requests"))
+    root.append(button("購入申請へ", () => navigate("purchases")));
   const sources = funds.filter((f) => f.transferConfigured);
-  if (funds.length >= 2 && sources.length) {
+  if (can("transfer-submit") && funds.length >= 2 && sources.length) {
     const options = [
       ["", "選んでください"],
       ...funds.map((f) => [f.id, f.name]),
@@ -111,14 +114,18 @@ export async function transferScreen(
         ],
         (b, k) => submit("vote", b, k),
       );
-    if (t.status === "APPROVED" && p.execute.includes(membership.id)) {
+    if (
+      t.status === "APPROVED" &&
+      can("transfer-execute") &&
+      p.execute.includes(membership.id)
+    ) {
       d.append(
         node(
           "p",
           "実際の入出金を済ませた後に記帳してください。金額を変更する場合は再申請が必要です。",
         ),
       );
-      const files = await allRows("evidence");
+      const files = can("documents") ? await allRows("evidence") : [];
       const f = form(
         d,
         "資金移動の実行記録",
@@ -139,6 +146,7 @@ export async function transferScreen(
     }
     if (
       ["PENDING", "APPROVED"].includes(t.status) &&
+      can("transfer-cancel") &&
       p.cancel.includes(membership.id)
     )
       form(d, "移動の取消", [["reason", "取消理由"]], (b, k) =>

@@ -1,8 +1,9 @@
 import {
-  onboarding,
-  issueCode,
-  linkAction,
-  refreshName,
+  recoverWorkspace,
+  recoverChoices,
+  createAccount,
+  applyToAccount,
+  groupHome,
 } from "../../../packages/group-admin/src/index.ts";
 import { controller } from "../../line-bot/src/index.ts";
 import { portal } from "../../../packages/portal/src/index.ts";
@@ -17,18 +18,22 @@ import {
   type Database,
 } from "../../../packages/infrastructure/src/index.ts";
 import {
-  viewerGate,
   actor,
   login,
-  platform,
-  isAdmin,
+  assertLineMember,
+  verifyGroup,
+  workspaceGate,
+  groupGate,
+  within,
+  commandPermission,
+  readPermission,
   authorize,
   readGate,
-  join,
   verifySignature,
 } from "../../../packages/identity/src/index.ts";
 import {
   stmt,
+  guard,
   statuses,
   type Actor,
   type Store,
@@ -40,6 +45,8 @@ import {
   string,
 } from "../../../packages/shared-kernel/src/index.ts";
 import {
+  exchange,
+  lifecycle,
   execute,
   download,
   upload,
@@ -142,7 +149,7 @@ async function query(
     return json(
       await summary(
         db,
-        { ...a, gate: viewerGate(a), correlationId },
+        { ...a, gate: { sql: "1", args: [] }, correlationId },
         path.slice(7) as "balance" | "monthly" | "recent",
         jstMonth(),
       ),
@@ -150,7 +157,6 @@ async function query(
   }
   const owner = [
     "line-groups",
-    "access-codes",
     "transfer-rules",
     "audit-logs",
     "members",
@@ -159,11 +165,13 @@ async function query(
   await db.commit([authorize(a, owner)]);
   const gate = readGate(a, owner);
   const summaryRoute =
-    path === "dashboard"
-      ? "balance"
-      : path.startsWith("summary/")
-        ? path.slice(8)
-        : "";
+    path === "reports/totals"
+      ? "monthly"
+      : path === "dashboard"
+        ? "balance"
+        : path.startsWith("summary/")
+          ? path.slice(8)
+          : "";
   if (["balance", "monthly", "recent", "pending"].includes(summaryRoute))
     return json(
       await summary(
@@ -182,6 +190,19 @@ async function query(
       Number.isSafeInteger(offset) &&
       offset >= 0,
   );
+  if (path === "reports/movements") {
+    const month = url.searchParams.get("month") ?? jstMonth();
+    requireThat(/^\d{4}-(0[1-9]|1[0-2])$/.test(month));
+    return json(
+      await db.all(
+        stmt(
+          "SELECT note,counterparty,direction,principal,surplus,amount,occurred FROM settlement_movements WHERE w=? AND strftime('%Y-%m',occurred,'+9 hours')=? ORDER BY occurred DESC",
+          a.workspace,
+          month,
+        ),
+      ),
+    );
+  }
   if (path === "history/calendar" || path === "history/day")
     return json(
       await historyQuery(
@@ -233,11 +254,13 @@ async function query(
   const tables: Record<string, string> = {
     accounts:
       "SELECT w,id,name,kind,EXISTS(SELECT 1 FROM transfer_rules r WHERE r.w=accounts.w AND r.fund=accounts.id) transferConfigured FROM accounts WHERE active=1 AND w=?",
+    "income/accounts":
+      "SELECT id,kind,name FROM accounts WHERE active=1 AND w=? AND kind IN ('FUND','INCOME')",
     "history/accounts": "SELECT id,name FROM accounts WHERE w=?",
     advances:
       "SELECT d.w,d.e,d.member,d.amount,d.fund,EXISTS(SELECT 1 FROM json_each(p.policy,'$.advance.settlers') WHERE value=?) canSettle FROM advances d JOIN entries e ON e.w=d.w AND e.id=d.e JOIN purchases p ON p.w=e.w AND p.id=e.ref WHERE d.settled IS NULL AND d.w=?",
     members:
-      "SELECT w,id,role,status,version,coalesce((SELECT name FROM member_profiles WHERE user=members.user),'会員 · '||substr(id,1,8)) label FROM members WHERE w=?",
+      "SELECT w,id,CASE WHEN role='OWNER' THEN 'OWNER' ELSE 'MEMBER' END role,(SELECT json_group_array(operation) FROM member_operations p WHERE p.w=members.w AND p.m=members.id) grants,status,version,coalesce((SELECT name FROM member_profiles WHERE user=members.user),'会員 · '||substr(id,1,8)) label FROM members WHERE w=?",
     purchases: purchaseSelect,
     transactions: txSelect,
     "audit-logs": "SELECT * FROM audit WHERE w=?",
@@ -249,19 +272,6 @@ async function query(
           "SELECT b.id,b.g,coalesce((SELECT visible FROM onboarding_names WHERE binding=b.id),0) publishName,(SELECT name FROM group_names WHERE binding=b.id) name,b.version,b.approved_by,b.approved_at,b.ended_at,b.ended_by,p.scopes,p.topics,EXISTS(SELECT 1 FROM line_group_departures d WHERE d.g=b.g AND d.last_leave>=b.approved_at) departed FROM line_group_bindings b JOIN line_group_policies p ON p.binding=b.id WHERE b.w=? AND " +
             gate.sql +
             " ORDER BY b.approved_at DESC",
-          a.workspace,
-          ...gate.args,
-        ),
-      ),
-    );
-  if (path === "access-codes")
-    return json(
-      await db.all(
-        stmt(
-          "SELECT id,kind,CASE WHEN state IN ('ISSUED','RECEIVED') AND expires<=unixepoch() THEN 'EXPIRED' ELSE state END state,g,name,expires FROM access_codes WHERE issuer=? AND w=? AND kind='LINK' AND state IN ('ISSUED','RECEIVED') AND expires>unixepoch() AND " +
-            gate.sql +
-            " ORDER BY created DESC",
-          a.member,
           a.workspace,
           ...gate.args,
         ),
@@ -419,7 +429,7 @@ export async function handle(r: Request, env: Env, db = d1(env.DB)) {
           liff: env.LINE_LIFF_URL,
           destination: env.LINE_BOT_DESTINATION,
         },
-        portal(db, env.LINE_CHANNEL_ID, env.LINE_SAME_PROVIDER_LOGIN_CHANNEL),
+        portal(db),
         verifySignature,
         requestId,
       );
@@ -438,133 +448,76 @@ export async function handle(r: Request, env: Env, db = d1(env.DB)) {
       });
     }
     const u = await user(db, r);
-    if (path.startsWith("/api/onboard/") && (post || r.method === "GET"))
+    const route = path.slice(5);
+    if (
+      !["GET", "POST"].includes(r.method) ||
+      (!["me", "group/accounts", "group/join", "group/recover"].includes(
+        route,
+      ) &&
+        !(post ? commandPermission(route) : readPermission(route)))
+    )
+      throw Error("RESOURCE_NOT_FOUND");
+    const context = await verifyGroup(
+      db,
+      u,
+      r.headers.get("X-Group-Entry"),
+      env,
+    );
+    db = within(db, groupGate(context));
+    if (!post && route === "me")
+      return json(await groupHome(db, context, env.LINE_ACCESS_TOKEN));
+    if (post && route === "group/accounts")
       return json(
-        await onboarding(
+        await createAccount(
           db,
-          u,
-          path.slice(13),
-          post ? await body(r) : null,
-          env.LINE_ACCESS_TOKEN,
-        ),
-      );
-    if (path.startsWith("/api/platform/") && (post || r.method === "GET"))
-      return json(
-        await platform(
-          db,
-          u,
-          path.slice(5),
-          post ? await body(r) : null,
-          post ? string(r.headers.get("idempotency-key")) : "",
-        ),
-      );
-    if (!post && r.method === "GET" && path === "/api/me")
-      return json({
-        userId: u.id,
-        platformAdmin: await isAdmin(db, u),
-        memberships: await db.all(
-          stmt(
-            "SELECT m.w,m.id,m.status,m.role,w.name,w.mode,w.enabled FROM members m JOIN workspace_directory w ON w.id=m.w WHERE m.user=? AND m.status NOT IN ('LEFT','REJECTED') AND EXISTS(SELECT 1 FROM sessions s WHERE s.user=m.user AND s.hash=? AND s.revoked IS NULL AND s.expires>unixepoch())",
-            u.id,
-            u.hash,
-          ),
-        ),
-      });
-    if (r.method === "GET" && path.startsWith("/api/portal/")) {
-      const row = await db.one<{ workspace: string }>(
-        stmt(
-          "SELECT b.w workspace FROM line_group_bindings b JOIN members m ON m.w=b.w WHERE EXISTS(SELECT 1 FROM workspace_directory wd WHERE wd.id=b.w AND wd.enabled=1) AND b.id=? AND b.ended_at IS NULL AND NOT EXISTS(SELECT 1 FROM line_group_departures d WHERE d.g=b.g AND d.last_leave>=b.approved_at) AND m.user=? AND m.status='ACTIVE' AND m.role IN ('OWNER','OPERATOR') AND EXISTS(SELECT 1 FROM sessions WHERE hash=? AND expires>unixepoch() AND revoked IS NULL)",
-          path.slice(12),
-          u.id,
-          u.hash,
-        ),
-      );
-      requireThat(row, "PERMISSION_DENIED");
-      const notice = url.searchParams.get("notice");
-      if (notice) {
-        const a = await actor(db, row.workspace, token(r)),
-          gate = readGate(a);
-        const found = await db.one<{ topic: string; resource: string }>(
-          stmt(
-            "SELECT json_extract(o.event,'$.eventType') topic,json_extract(o.event,'$.aggregateId') resource FROM line_group_deliveries d JOIN outbox o ON o.id=d.event JOIN line_group_bindings b ON b.id=d.binding AND b.w=o.w WHERE d.event=? AND d.binding=? AND b.w=? AND b.ended_at IS NULL AND d.status!='CANCELLED' AND " +
-              gate.sql,
-            notice,
-            path.slice(12),
-            row.workspace,
-            ...gate.args,
-          ),
-        );
-        requireThat(found, "PERMISSION_DENIED");
-        return json({
-          ...row,
-          transferId: found.topic.startsWith("transfer.")
-            ? found.resource
-            : null,
-          purchaseId: found.topic.startsWith("purchase.")
-            ? found.resource
-            : null,
-        });
-      }
-      return json(row);
-    }
-    const w = string(r.headers.get("X-Workspace-Id"));
-    if (post && path === "/api/members/join") {
-      const b = await body(r);
-      requireThat(typeof b.invite === "string", "PERMISSION_DENIED");
-      return json(
-        await join(
-          db,
-          w,
-          u,
+          context,
+          await body(r),
           string(r.headers.get("idempotency-key")),
-          requestId,
-          b.invite,
         ),
       );
-    }
-    const a = await actor(db, w, token(r)),
-      route = path.slice(5);
+    if (route === "group/recover")
+      return json(
+        post
+          ? await recoverWorkspace(
+              db,
+              context,
+              string((await body(r)).workspace),
+            )
+          : await recoverChoices(db, context),
+      );
+    if (post && route === "group/join")
+      return json(
+        await applyToAccount(db, context, string((await body(r)).binding)),
+      );
+    const w = string(r.headers.get("X-Workspace-Id")),
+      permission = post ? commandPermission(route) : readPermission(route);
+    requireThat(permission, "RESOURCE_NOT_FOUND");
+    const gate = workspaceGate(context, w, permission, post);
+    await db.commit([guard(gate.sql, gate.args, "PERMISSION_DENIED")]);
+    db = within(db, gate);
+    const a = await actor(db, w, token(r));
+    if (route === "settlements" || route.startsWith("settlements/"))
+      return json(
+        await exchange(
+          db,
+          a,
+          context.g,
+          route,
+          post ? await body(r) : null,
+          r.headers.get("idempotency-key") ?? "",
+          async (subject, provider) => {
+            requireThat(provider === env.LINE_CHANNEL_ID, "PERMISSION_DENIED");
+            await assertLineMember(context.g, subject, env.LINE_ACCESS_TOKEN);
+          },
+        ),
+      );
+    if (route === "lifecycle")
+      return json(await lifecycle(db, a, post ? await body(r) : null));
     if (r.method === "GET" && route.startsWith("evidence/"))
       return await download(db, env.FILES, a, route.slice(9));
     if (r.method === "GET") return await query(db, a, route, url, requestId);
     requireThat(post, "RESOURCE_NOT_FOUND");
     const key = string(r.headers.get("idempotency-key"));
-    if (route === "access-codes") {
-      const b = await body(r);
-      requireThat(b.kind === "LINK" || b.kind === "INVITE");
-      return json(await issueCode(db, a, b.kind, requestId, key));
-    }
-    const groupName = route.match(/^line-groups\/([^/]+)\/name$/);
-    if (groupName)
-      return json(
-        await refreshName(db, a, groupName[1], env.LINE_ACCESS_TOKEN),
-      );
-    const link = route.match(
-      /^access-codes\/([^/]+)\/(cancel|inspect|confirm)$/,
-    );
-    if (link) {
-      const displayedName =
-        link[2] === "confirm" ? (await body(r)).name : undefined;
-      if (link[2] === "confirm") requireThat(typeof displayedName === "string");
-      if (link[2] !== "cancel")
-        requireThat(
-          !!env.LINE_CHANNEL_ID &&
-            env.LINE_SAME_PROVIDER_LOGIN_CHANNEL === env.LINE_CHANNEL_ID,
-          "PERMISSION_DENIED",
-        );
-      return json(
-        await linkAction(
-          db,
-          a,
-          link[1],
-          link[2],
-          requestId,
-          env.LINE_ACCESS_TOKEN,
-          fetch,
-          displayedName as string | undefined,
-        ),
-      );
-    }
     if (route === "evidence")
       return json(
         await upload(
@@ -599,7 +552,7 @@ export async function handle(r: Request, env: Env, db = d1(env.DB)) {
     const m =
       route.match(/^transfers\/([^/]+)\/(vote|cancel|execute)$/) ??
       route.match(/^purchases\/([^/]+)\/(vote|cancel|complete|exception)$/) ??
-      route.match(/^line-groups\/([^/]+)\/(unbind|group-policy)$/) ??
+      route.match(/^line-groups\/([^/]+)\/(group-policy)$/) ??
       route.match(/^evidence\/([^/]+)\/(parse)$/) ??
       route.match(/^transactions\/([^/]+)\/(reverse|settle)$/) ??
       route.match(/^members\/([^/]+)\/(approve|suspend|reject|leave|role)$/);
@@ -619,9 +572,9 @@ export async function handle(r: Request, env: Env, db = d1(env.DB)) {
         } as Record<string, string>
       )[route];
     requireThat(typeof op === "string", "RESOURCE_NOT_FOUND");
-    return json(
-      await execute(db, a, op, m?.[1] ?? "", await body(r), key, requestId),
-    );
+    const input = await body(r);
+    if (op === "approve" || op === "role") requireThat(input.role === "MEMBER");
+    return json(await execute(db, a, op, m?.[1] ?? "", input, key, requestId));
   } catch (e) {
     const { code } = errorMapping(e);
     return json(

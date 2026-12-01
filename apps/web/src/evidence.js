@@ -1,6 +1,6 @@
 import { node, money, jst, button, table, save } from "./ui.js";
 import { jp, instantJST } from "./labels.ts";
-export async function evidence(root, { form, api, allRows, workspace }) {
+export async function evidence(root, { form, api, allRows, workspace, can }) {
   const view = "evidence";
   function area(title) {
     const d = node("details");
@@ -9,14 +9,15 @@ export async function evidence(root, { form, api, allRows, workspace }) {
     return d;
   }
   const originals = area("原本と保存済みの証憑");
-  form(originals, "原本を保存", [["file", "原本", "file"]], async (b, k) => {
-    if (!b.file) throw Error("ファイルを選択してください。");
-    await api("evidence", b.file, k, true);
-  });
+  if (can("upload"))
+    form(originals, "原本を保存", [["file", "原本", "file"]], async (b, k) => {
+      if (!b.file) throw Error("ファイルを選択してください。");
+      await api("evidence", b.file, k, true);
+    });
   const [files, entries, accounts] = await Promise.all([
     allRows("evidence"),
-    allRows("transactions"),
-    allRows("accounts"),
+    can("history") ? allRows("transactions") : [],
+    can("accounts") ? allRows("accounts") : [],
   ]);
   const fileLabel = (f) =>
     jst(f.created) + " · " + f.mime + " · " + f.size + " B";
@@ -29,7 +30,10 @@ export async function evidence(root, { form, api, allRows, workspace }) {
       node("p", fileLabel(f) + "　" + jp(f.verification)),
       button("原本をダウンロード", async () => {
         const r = await fetch("/api/evidence/" + f.id, {
-          headers: { "X-Workspace-Id": workspace },
+          headers: {
+            "X-Workspace-Id": workspace,
+            "X-Group-Entry": sessionStorage.getItem("group-entry"),
+          },
         });
         if (!r.ok) throw Error("原本を取得できません。");
         save(await r.blob(), f.id);

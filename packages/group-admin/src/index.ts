@@ -68,3 +68,10 @@ export function groupCommand(
 }
 export { issueCode, linkAction, refreshName } from "./codes.ts";
 export { onboarding } from "./onboarding.ts";
+export {
+  recoverWorkspace,
+  recoverChoices,
+  createAccount,
+  applyToAccount,
+  groupHome,
+} from "./self-service.ts";

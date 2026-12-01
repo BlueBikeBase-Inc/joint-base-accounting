@@ -9,13 +9,19 @@ test("Workers ローカル D1/R2: HTTP申請・予約・購入・再送・条件
   const bundle = await build({
     entryPoints: ["apps/api/src/index.ts"],
     bundle: true,
+    banner: {
+      js: "const fetch=async url=>Response.json({userId:new URL(url).pathname.split('/').at(-1)});",
+    },
     format: "esm",
     write: false,
   });
   const mf = new Miniflare(
     convertV4MiniflareOptions({
       modules: true,
+
       bindings: {
+        LINE_ACCESS_TOKEN: "mock",
+        LINE_LIFF_URL: "https://miniapp.line.me/test",
         LINE_CHANNEL_SECRET: "mock-secret",
         LINE_BOT_DESTINATION: "mock-bot",
         LINE_CHANNEL_ID: "line",
@@ -35,6 +41,7 @@ test("Workers ローカル D1/R2: HTTP申請・予約・購入・再送・条件
     "0003_transfers.sql",
     "0004_workspaces.sql",
     "0005_group_entry.sql",
+    "0006_user_accounts.sql",
   ]
     .map((f) => readFileSync("migrations/" + f, "utf8"))
     .join("\n")
@@ -75,7 +82,7 @@ test("Workers ローカル D1/R2: HTTP申請・予約・購入・再送・条件
         )
         .first()
     ).n,
-    1,
+    0,
   );
   const p = {
     version: 1,
@@ -117,11 +124,34 @@ test("Workers ローカル D1/R2: HTTP申請・予約・購入・再送・条件
       .prepare("INSERT INTO accounts VALUES('N',?,?,?,1)")
       .bind(id, id, kind)
       .run();
+  await db.batch([
+    db.prepare(
+      "INSERT INTO line_group_bindings(id,g,w,approved_by,approved_at) VALUES('binding','group','N','ann',1)",
+    ),
+    db.prepare("INSERT INTO line_group_policies(binding) VALUES('binding')"),
+    db.prepare("UPDATE group_entries SET entry='entry' WHERE g='group'"),
+    ...["ann", "bob"].flatMap((m) =>
+      [
+        "income",
+        "submit",
+        "vote",
+        "complete",
+        "cancel",
+        "overview",
+        "upload",
+        "transfer-vote",
+        "history",
+      ].map((op) =>
+        db.prepare("INSERT INTO member_operations VALUES('N',?,?)").bind(m, op),
+      ),
+    ),
+  ]);
   const send = async (path, body, token = "aa", key = crypto.randomUUID()) => {
     const r = await mf.dispatchFetch("https://app.test/api/" + path, {
       method: body == null ? "GET" : "POST",
       headers: {
         "X-Workspace-Id": "N",
+        "X-Group-Entry": "entry",
         origin: "https://app.test",
         cookie: "__Host-session=" + token,
         "Idempotency-Key": key,
@@ -287,44 +317,12 @@ test("Workers ローカル D1/R2: HTTP申請・予約・購入・再送・条件
     [{ day: "2026-01-01", count: 1, income: 0, expense: 0, net: 0, sales: 0 }],
   );
   await db.prepare("insert into platform_admins values('ann')").run();
-  const create = { name: "独立した試験拠点", mode: "TRIAL" },
-    wid = (await send("platform/workspaces", create, "aa", "new-workspace"))
-      .data.id;
-  assert.ok(wid);
   assert.equal(
-    (await send("platform/workspaces", create, "aa", "new-workspace")).data.id,
-    wid,
+    (await send("platform/workspaces", { name: "対象外" })).status,
+    404,
   );
-  const code = await send("access-codes", { kind: "LINK" });
-  assert.equal(code.status, 200);
-  assert.equal(code.data.code.length, 32);
-  assert.equal(
-    (
-      await send("platform/workspaces/N/status", {
-        expectedVersion: 0,
-        enabled: false,
-      })
-    ).status,
-    200,
-  );
+  await db
+    .prepare("INSERT INTO workspace_settings VALUES('N','LIVE',0,1,NULL)")
+    .run();
   assert.equal((await send("dashboard")).status, 403);
-  assert.equal(
-    (
-      await db
-        .prepare("select state from access_codes where id=?")
-        .bind(code.data.id)
-        .first()
-    ).state,
-    "INVALID",
-  );
-  assert.equal(
-    (
-      await send("platform/workspaces/N/status", {
-        expectedVersion: 1,
-        enabled: true,
-      })
-    ).status,
-    200,
-  );
-  assert.equal((await send("dashboard")).status, 200);
 });

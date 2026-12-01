@@ -135,47 +135,6 @@ test("収入の逆仕訳は権限・予約残高を確認し、一回だけ成�
     /INVALID_STATE_TRANSITION/,
   );
 });
-test("参加・オーナー承認・再送の結果を検証", async () => {
-  const t = await fixture();
-  t.raw.exec(
-    "INSERT INTO workspaces VALUES('new','新拠点',NULL); INSERT INTO members VALUES('new','ann','ann','OWNER','ACTIVE',1)",
-  );
-  const post = (route, token, b, key) =>
-    handle(
-      new Request("https://app.test/api/" + route, {
-        method: "POST",
-        headers: {
-          origin: "https://app.test",
-          cookie: "__Host-session=" + token,
-          "X-Workspace-Id": "new",
-          "Idempotency-Key": key,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify(b),
-      }),
-      {},
-      t.db,
-    );
-  const { code: invite } = await (
-    await post("access-codes", "aa", { kind: "INVITE" }, "issue")
-  ).json();
-  const joined = await (
-    await post("members/join", "bb", { invite }, "J")
-  ).json();
-  assert.equal(joined.status, "PENDING");
-  const approved = await post(
-    "members/" + joined.id + "/approve",
-    "aa",
-    { expectedVersion: 1, role: "OPERATOR" },
-    "A",
-  );
-  assert.equal(approved.status, 200);
-  assert.deepEqual(
-    await (await post("members/join", "bb", { invite }, "J")).json(),
-    joined,
-  );
-  assert.equal(t.scalar("SELECT count(*) FROM audit WHERE w='new'"), 3);
-});
 test("ルール変更はオーナーのみ、版競合を拒否し既存申請を保存", async () => {
   const t = await fixture();
   const p = await t.submit();

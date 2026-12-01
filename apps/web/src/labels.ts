@@ -1,4 +1,5 @@
 export const labels: Record<string, string> = {
+  MEMBER: "メンバー",
   OWNER: "オーナー",
   OPERATOR: "運営担当",
   VIEWER: "閲覧会員",
@@ -7,6 +8,7 @@ export const labels: Record<string, string> = {
   REJECTED: "却下",
   SUSPENDED: "利用停止",
   LEFT: "退会",
+  INTERACCOUNT: "会計間の内部振替",
   INCOME: "収益の受領",
   TRANSFER: "資金移動",
   APPROVED: "承認済み",

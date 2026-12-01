@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { fixture } from "./support.mjs";
-import { handle } from "../apps/api/src/index.ts";
+import { handle, bindForHTTP, stubLine } from "./line-fixture.mjs";
+globalThis.fetch = stubLine;
 import { execute } from "../packages/workflows/src/index.ts";
 const policy = {
   eligible: ["bob"],
@@ -30,6 +31,7 @@ const actual = {
 };
 async function setup() {
   const f = await fixture();
+  bindForHTTP(f);
   f.raw.exec("insert into accounts values('north','bank','銀行預金','FUND',1)");
   await f.income(100);
   const configure = (src, p = policy, v = 0) =>
@@ -41,7 +43,11 @@ async function setup() {
   const query = async (route, w = "north") => {
     const r = await handle(
       new Request("https://local/api/" + route, {
-        headers: { cookie: "__Host-session=aa", "X-Workspace-Id": w },
+        headers: {
+          cookie: "__Host-session=aa",
+          "X-Workspace-Id": w,
+          "X-Group-Entry": "entry-" + w,
+        },
       }),
       {},
       f.db,

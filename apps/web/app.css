@@ -345,28 +345,6 @@ summary {
   color: white;
 }
 
-.bot-preview > div {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  border: 1px solid #b7cbcf;
-  border-radius: 14px;
-  padding: 14px;
-  gap: 7px;
-  background: #f7fcfa;
-}
-.bot-preview h3,
-.bot-preview p {
-  grid-column: 1/-1;
-  margin: 4px 0;
-}
-.bot-preview span {
-  background: #e1f0ec;
-  color: #175844;
-  text-align: center;
-  border-radius: 6px;
-  padding: 8px;
-}
-
 header {
   flex-wrap: wrap;
 }

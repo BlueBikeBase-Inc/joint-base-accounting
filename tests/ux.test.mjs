@@ -1,19 +1,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { fixture } from "./support.mjs";
-import { handle } from "../apps/api/src/index.ts";
+import { handle, bindForHTTP, stubLine } from "./line-fixture.mjs";
+globalThis.fetch = stubLine;
 import { incomeFields } from "../apps/web/src/income.ts";
 import { instantJST } from "../apps/web/src/labels.ts";
 test("INC ID選択なし・未設定・安全整数・別拠点/無効勘定では記帳しない", async () => {
-  const f = await fixture(),
-    get = (path) =>
-      handle(
-        new Request("https://app.test/api/" + path, {
-          headers: { cookie: "__Host-session=aa", "X-Workspace-Id": "north" },
-        }),
-        {},
-        f.db,
-      );
+  const f = await fixture();
+  bindForHTTP(f);
+  const get = (path) =>
+    handle(
+      new Request("https://app.test/api/" + path, {
+        headers: { cookie: "__Host-session=aa", "X-Workspace-Id": "north" },
+      }),
+      {},
+      f.db,
+    );
   const accounts = await (await get("accounts")).json();
   assert.ok(incomeFields(accounts));
   assert.equal(incomeFields(accounts.filter((a) => a.kind !== "FUND")), null);
@@ -28,6 +30,7 @@ test("INC ID選択なし・未設定・安全整数・別拠点/無効勘定で�
 });
 test("OPS 月境界の収益・費用、月次科目とCSVの同一期間", async () => {
   const f = await fixture();
+  bindForHTTP(f);
   for (const [date, amount] of [
     ["2026-11-30T14:59:00Z", 110],
     ["2026-11-30T15:00:00Z", 220],

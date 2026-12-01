@@ -16,6 +16,7 @@ import {
   quarantineExpired,
   type Bucket,
 } from "../../../packages/evidence/src/index.ts";
+import { assertLineMember } from "../../../packages/identity/src/index.ts";
 interface Queue {
   send(body: { eventId: string }): Promise<void>;
 }
@@ -50,24 +51,55 @@ interface Env {
   EVENTS: Queue;
   LINE_ACCESS_TOKEN: string;
   LINE_LIFF_URL: string;
+  LINE_CHANNEL_ID: string;
+  LINE_SAME_PROVIDER_LOGIN_CHANNEL: string;
 }
 export async function deliver(
   db: Store,
   eventId: string,
   token: string,
   send = fetch,
+  loginChannel?: string,
+  botProviderLoginChannel?: string,
 ) {
   // Recipients must be provisioned from a verified notification identity with explicit opt-in.
   const selection =
-    "SELECT d.recipient,d.retry_key FROM deliveries d JOIN outbox o ON o.id=d.event JOIN notification_links n ON n.w=o.w AND n.destination=d.recipient JOIN members m ON m.w=n.w AND m.id=n.member WHERE EXISTS(SELECT 1 FROM workspace_directory wd WHERE wd.id=o.w AND wd.enabled=1) AND NOT EXISTS(SELECT 1 FROM held_deliveries h WHERE h.event=d.event) AND (json_extract(o.event,'$.eventType')!='member.joined' OR m.role='OWNER') AND d.event=? AND d.status='PENDING' AND m.status='ACTIVE' AND n.enabled=1";
+    "SELECT d.recipient,d.retry_key,b.g FROM deliveries d JOIN outbox o ON o.id=d.event JOIN notification_links n ON n.w=o.w AND n.destination=d.recipient JOIN members m ON m.w=n.w AND m.id=n.member JOIN users u ON u.id=m.user AND u.subject=n.destination JOIN active_group_accounts_view b ON b.w=o.w WHERE u.provider=? AND b.approved_at<=round(unixepoch(json_extract(o.event,'$.occurredAt'),'subsec')*1000) AND NOT EXISTS(SELECT 1 FROM held_deliveries h WHERE h.event=d.event) AND (json_extract(o.event,'$.eventType')!='member.joined' OR m.role='OWNER') AND d.event=? AND d.status='PENDING' AND m.status='ACTIVE' AND n.enabled=1";
+  if (!loginChannel || loginChannel !== botProviderLoginChannel)
+    throw Error("LINE_PROVIDER_CONFIGURATION");
   const recipients = await db.all<{ recipient: string }>(
-    stmt(selection, eventId),
+    stmt(selection, loginChannel, eventId),
   );
   for (const candidate of recipients) {
-    const row = await db.one<{ recipient: string; retry_key: string }>(
-      stmt(selection + " AND d.recipient=?", eventId, candidate.recipient),
+    const row = await db.one<{
+      recipient: string;
+      retry_key: string;
+      g: string;
+    }>(
+      stmt(
+        selection + " AND d.recipient=?",
+        loginChannel,
+        eventId,
+        candidate.recipient,
+      ),
     );
     if (!row) continue;
+    const checked = Date.now();
+    await assertLineMember(row.g, row.recipient, token);
+    if (
+      !(await db.one(
+        stmt(
+          selection +
+            " AND d.recipient=? AND b.g=? AND NOT EXISTS(SELECT 1 FROM member_departures x WHERE x.g=b.g AND x.subject=d.recipient AND x.at>=?)",
+          loginChannel,
+          eventId,
+          row.recipient,
+          row.g,
+          checked,
+        ),
+      ))
+    )
+      continue;
     const result = await send("https://api.line.me/v2/bot/message/push", {
       method: "POST",
       headers: {
@@ -111,7 +143,14 @@ export default {
   async queue(batch: { messages: Message[] }, env: Env) {
     for (const msg of batch.messages) {
       try {
-        await deliver(d1(env.DB), msg.body.eventId, env.LINE_ACCESS_TOKEN);
+        await deliver(
+          d1(env.DB),
+          msg.body.eventId,
+          env.LINE_ACCESS_TOKEN,
+          fetch,
+          env.LINE_CHANNEL_ID,
+          env.LINE_SAME_PROVIDER_LOGIN_CHANNEL,
+        );
         await groupNotifications(
           d1(env.DB),
           msg.body.eventId,

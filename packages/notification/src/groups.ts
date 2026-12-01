@@ -24,15 +24,11 @@ export async function groupNotifications(
       name: string | null;
     }>(stmt(select + " AND b.id=?", event, c.id));
     if (!row || !Object.hasOwn(topics, row.topic)) continue;
-    let link = deepLink(base, topics[row.topic], row.id, event);
-    if (row.topic === "workspace.created") {
-      const url = new URL(link);
-      url.search = "";
-      url.searchParams.set("entry", row.entry);
-      url.searchParams.set("account", row.id);
-      url.searchParams.set("action", "join");
-      link = url.href;
-    }
+    const url = new URL(deepLink(base, "dashboard"));
+    url.search = "";
+    url.searchParams.set("entry", row.entry);
+    url.searchParams.set("account", row.id);
+    const link = url.href;
     const title: Record<string, string> = {
       "workspace.created":
         (row.name ? row.name + "の" : "新しい") +
@@ -75,10 +71,7 @@ export async function groupNotifications(
               type: "button",
               action: {
                 type: "uri",
-                label:
-                  row.topic === "workspace.created"
-                    ? "参加を申請"
-                    : "更新を確認",
+                label: "会計を開く",
                 uri: link,
               },
             },

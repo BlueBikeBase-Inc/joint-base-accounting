@@ -7,7 +7,11 @@ import {
   type Store,
   type Statement,
 } from "../../contracts/src/index.ts";
-import { authorize, membershipChange } from "../../identity/src/index.ts";
+import {
+  operations,
+  authorize,
+  membershipChange,
+} from "../../identity/src/index.ts";
 import { account, pair, post, type Line } from "../../accounting/src/index.ts";
 import * as purchases from "../../procurement/src/index.ts";
 import {
@@ -136,7 +140,24 @@ export async function execute(
     } else if (owner) {
       const v = positive(b.expectedVersion);
       version = v + 1;
-      plan.push(...membershipChange(a, id, op, v, b.role));
+      if ((op === "approve" || op === "role") && b.role === "MEMBER") {
+        const grants = b.operations;
+        requireThat(
+          Array.isArray(grants) &&
+            grants.every(
+              (k) => typeof k === "string" && Object.hasOwn(operations, k),
+            ) &&
+            new Set(grants).size === grants.length,
+        );
+        plan.push(
+          ...membershipChange(a, id, op, v, "OPERATOR"),
+          stmt("DELETE FROM member_operations WHERE w=? AND m=?", w, id),
+          ...grants.map((k) =>
+            stmt("INSERT INTO member_operations VALUES(?,?,?)", w, id, k),
+          ),
+        );
+        detail = { operations: grants };
+      } else plan.push(...membershipChange(a, id, op, v, b.role));
       event = "member." + op;
     } else if (op === "income") {
       const fund = string(b.paymentAccountId),
@@ -467,3 +488,5 @@ export async function execute(
 }
 
 export { download, upload } from "./files.ts";
+export { lifecycle } from "./lifecycle.ts";
+export { exchange } from "./interaccount.ts";

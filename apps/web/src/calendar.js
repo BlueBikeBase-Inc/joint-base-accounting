@@ -21,6 +21,7 @@ export async function calendar(root, { api, form, allRows, navigate, focus }) {
       "取引種別",
       [
         "INCOME",
+        "INTERACCOUNT",
         "PURCHASE",
         "TRANSFER",
         "SETTLEMENT",

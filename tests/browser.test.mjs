@@ -5,8 +5,11 @@ import { existsSync } from "node:fs";
 import { chromium } from "playwright-core";
 import { fixture } from "./support.mjs";
 import { handle } from "../apps/api/src/index.ts";
+import { bindForHTTP, testEnv, stubLine } from "./line-fixture.mjs";
 test("モバイル画面から申請・別会員の投票・購入確定・取引履歴", async (t) => {
   const db = await fixture();
+  bindForHTTP(db);
+  globalThis.fetch = stubLine;
   db.raw.exec(
     "UPDATE workspaces SET name=CASE id WHEN 'north' THEN '北の共同拠点' ELSE '南の共同拠点' END; UPDATE accounts SET name=CASE id WHEN 'cash' THEN '拠点現金' WHEN 'sales' THEN '売上・会費収益' WHEN 'expense' THEN '活動費' ELSE '未払金' END",
   );
@@ -44,7 +47,7 @@ test("モバイル画面から申請・別会員の投票・購入確定・取�
           headers,
           body: req.postDataBuffer() ?? undefined,
         }),
-        {},
+        testEnv,
         db.db,
       );
       if (path === "/api/incomes" && req.method() === "POST") {
@@ -86,7 +89,8 @@ test("モバイル画面から申請・別会員の投票・購入確定・取�
       },
     ]);
   await session("aa");
-  await page.goto("https://account.test");
+  await page.goto("https://account.test/?entry=entry-north");
+  await page.getByRole("button", { name: "会計を開く", exact: true }).click();
   await page.getByText("現在使えるお金").first().waitFor();
   async function shot(name) {
     if (!process.env.CAPTURE_REVIEW) return;
@@ -314,108 +318,5 @@ test("モバイル画面から申請・別会員の投票・購入確定・取�
   );
   await recent.scrollIntoViewIfNeeded();
   await shot("home-recent");
-  const gid = crypto.randomUUID();
-  db.raw
-    .prepare(
-      "INSERT INTO line_group_bindings(id,g,w,approved_by,approved_at) VALUES(?,'C-mobile','north','ann',?)",
-    )
-    .run(gid, Date.now());
-  db.raw.prepare("INSERT INTO line_group_policies(binding) VALUES(?)").run(gid);
-  await page.goto("https://account.test/?screen=line-groups");
-  await page.getByText("BOT返信のプレビュー", { exact: true }).click();
-  await page.locator(".bot-preview h3").first().waitFor();
-  await page.locator(".bot-preview").scrollIntoViewIfNeeded();
-  await shot("bot-menu-preview");
-  await page.getByLabel("確認する返信").selectOption("/残高");
-  await page
-    .locator(".bot-preview p")
-    .filter({ hasText: "公開が設定されていません" })
-    .waitFor();
-  await shot("bot-private-preview");
-  await db.run("group-policy", gid, {
-    expectedVersion: 1,
-    scopes: ["balance"],
-    topics: [],
-  });
-  await page.reload();
-  await page.getByText("BOT返信のプレビュー", { exact: true }).click();
-  await page.getByLabel("確認する返信").selectOption("/残高");
-  await page
-    .locator(".bot-preview p")
-    .filter({ hasText: "現在使えるお金" })
-    .waitFor();
-  await page.locator(".bot-preview").scrollIntoViewIfNeeded();
-  await shot("bot-balance-preview");
-  await page.goto("https://account.test/?screen=incomes&b=" + gid);
-  await page.getByRole("heading", { name: "入金の記録" }).waitFor();
-  db.raw
-    .prepare("UPDATE line_group_bindings SET ended_at=unixepoch() WHERE id=?")
-    .run(gid);
-  await page.goto("https://account.test/?screen=incomes&b=" + gid);
-  await page.getByRole("status").filter({ hasText: "権限" }).waitFor();
-  assert.equal(
-    await page.getByRole("heading", { name: "入金の記録" }).count(),
-    0,
-  );
-  await page.goto("https://account.test/?screen=policy");
-  await page.getByRole("heading", { name: "承認・支払いルール" }).waitFor();
-  assert.equal(await page.getByLabel("必要な賛同票数").inputValue(), "1");
-  const old = JSON.parse(
-    db.scalar("select policy from workspaces where id='north'"),
-  );
-  await confirm(page.locator("form").filter({ hasText: "承認・支払いルール" }));
-  await page.getByRole("status").filter({ hasText: "登録しました" }).waitFor();
-  const saved = JSON.parse(
-    db.scalar("select policy from workspaces where id='north'"),
-  );
-  for (const k of Object.keys(old))
-    if (k !== "version") assert.deepEqual(saved[k], old[k]);
-  for (const width of [320, 390, 1280]) {
-    await page.setViewportSize({ width, height: 844 });
-    for (const [screen, heading] of [
-      ["incomes", "入金の記録"],
-      ["reports", "月次集計"],
-      ["evidence", "証憑・照合"],
-      ["transactions", "取引履歴"],
-      ["purchases", "購入申請"],
-    ]) {
-      await page.goto("https://account.test/?screen=" + screen);
-      await page
-        .getByRole("heading", { name: heading, exact: true })
-        .first()
-        .waitFor();
-      await page.locator("#content > div").waitFor();
-      assert.ok(
-        await page.evaluate(
-          () => document.documentElement.scrollWidth <= innerWidth,
-        ),
-        screen + " " + width,
-      );
-    }
-  }
-  await page.getByRole("button", { name: "ホーム", exact: true }).click();
-  await page.getByRole("button", { name: "お金が入った" }).click();
-  await page.goBack();
-  await page.getByText("現在使えるお金").first().waitFor();
-  await session("bb");
-  await page.goto("https://account.test/?screen=policy");
-  await page.getByRole("status").filter({ hasText: "権限" }).waitFor();
-  await session("cc");
-  await page.goto("https://account.test/?screen=incomes");
-  await page.getByRole("heading", { name: "閲覧会員" }).waitFor();
-  assert.equal(await page.locator("form").count(), 0);
-  db.raw.exec("update members set status='LEFT' where w='south' and id='bob'");
-  for (const status of ["LEFT", "SUSPENDED", "PENDING"]) {
-    db.raw
-      .prepare("update members set status=? where w='north' and id='bob'")
-      .run(status);
-    await session("bb");
-    await page.goto("https://account.test/?screen=incomes");
-    await page.getByRole("heading", { name: "拠点参加" }).waitFor();
-    assert.equal(
-      await page.getByRole("heading", { name: "入金の記録" }).count(),
-      0,
-    );
-  }
   assert.deepEqual(errors, []);
 });

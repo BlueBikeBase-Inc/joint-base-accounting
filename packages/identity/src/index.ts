@@ -208,3 +208,14 @@ export function viewerGate(a: Actor) {
     args: [a.workspace, a.member, a.session],
   };
 }
+export {
+  assertLineMember,
+  verifyGroup,
+  workspaceGate,
+  groupGate,
+  within,
+  commandPermission,
+  readPermission,
+  operations,
+  type VerifiedGroup,
+} from "./group-access.ts";

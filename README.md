@@ -1,4 +1,6 @@
 # 共同拠点会計システム
+
+現行のv0.7では、利用者がLINEグループから会計を作成・運用できます。[v0.7の実装・設計・実画面・テスト・移行手順](docs/review-v0.7/README.md) を参照してください。以下の各版の説明は当時の仕様です。
 設計正本は docs/specifications/baseline-v0.1.pdf（全21ページ）。新規プロジェクト。計画・要件追跡は docs/plan.md、設計判断は docs/adr/decisions.md を参照。
 Node 24.22 以降で npm test。テスト用 SQLite はメモリまたは一時ファイルを使用する。npm install 後 npm run typecheck。ローカル起動は npm run dev。テスト用方針を実運用に転用しない。
 

@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 import { DatabaseSync, backup } from "node:sqlite";
 import { fixture } from "./support.mjs";
-import { handle } from "../apps/api/src/index.ts";
+import { handle, bindForHTTP, stubLine } from "./line-fixture.mjs";
+globalThis.fetch = stubLine;
 import { post, pair, validate } from "../packages/accounting/src/index.ts";
 import { login } from "../packages/identity/src/index.ts";
 import { execute } from "../packages/workflows/src/index.ts";
@@ -41,6 +42,7 @@ function bucket(t) {
 }
 test("T01,T15 未承認・停止・閲覧専用・期限切れ・他拠点のアクセス拒否", async () => {
   const t = await fixture();
+  bindForHTTP(t);
   for (const cookie of ["cc", "dd"])
     assert.equal((await api(t, "transactions", cookie)).status, 403);
   assert.equal(
@@ -57,13 +59,14 @@ test("T01,T15 未承認・停止・閲覧専用・期限切れ・他拠点のア
   assert.equal((await api(t, "dashboard")).status, 401);
 });
 test("認証 claims・HTTP境界・actor詐称無効・CSRF", async () => {
-  const t = await fixture(),
-    claims = {
-      iss: "https://access.line.me",
-      aud: "abc",
-      sub: "verified",
-      exp: Date.now() / 1000 + 60,
-    };
+  const t = await fixture();
+  bindForHTTP(t);
+  const claims = {
+    iss: "https://access.line.me",
+    aud: "abc",
+    sub: "verified",
+    exp: Date.now() / 1000 + 60,
+  };
   for (const invalid of [
     { aud: "bad" },
     { iss: "bad" },
@@ -98,6 +101,7 @@ test("認証 claims・HTTP境界・actor詐称無効・CSRF", async () => {
 });
 test("T02,T03,T04,T05 取消理由・承認前確定禁止・予約解放", async () => {
   const t = await fixture();
+  bindForHTTP(t);
   await t.income();
   const p = await t.submit();
   await assert.rejects(
@@ -121,6 +125,7 @@ test("T02,T03,T04,T05 取消理由・承認前確定禁止・予約解放", asyn
 });
 test("T06,T13 同一結果・異なるpayload・別キーの二重確定・停止後の再送", async () => {
   const t = await fixture();
+  bindForHTTP(t);
   await t.income();
   const p = await t.submit();
   await t.vote(p);
@@ -148,6 +153,7 @@ test("T06,T13 同一結果・異なるpayload・別キーの二重確定・停�
 });
 test("T08 立替時に費用・債務、精算時に債務・現金。未精算債務の留保を解放", async () => {
   const t = await fixture();
+  bindForHTTP(t);
   t.raw.exec(
     `UPDATE workspaces SET policy=json_set(policy,'$.reserveMode','HOLD_ADVANCES','$.advance',json('{"liability":"pay","limit":90000,"settlers":["ann"]}'))`,
   );
@@ -177,8 +183,9 @@ test("T08 立替時に費用・債務、精算時に債務・現金。未精算�
   );
 });
 test("T09 二段階仕訳検証、確定後の変更拒否、越境勘定拒否", async () => {
-  const t = await fixture(),
-    a = await t.actor();
+  const t = await fixture();
+  bindForHTTP(t);
+  const a = await t.actor();
   for (const v of [0, -1, 1.2, Number.MAX_SAFE_INTEGER + 1])
     assert.throws(() => validate(pair("cash", "sales", v)));
   assert.throws(() =>
@@ -221,7 +228,8 @@ test("T09 二段階仕訳検証、確定後の変更拒否、越境勘定拒否"
 });
 test("T10 配信障害・重複配信と会計commitの独立", async () => {
   const t = await fixture();
-  t.raw.exec("INSERT INTO notification_links VALUES('north','ann','target',1)");
+  bindForHTTP(t);
+  t.raw.exec("INSERT INTO notification_links VALUES('north','ann','ann',1)");
   await t.income();
   await assert.rejects(
     dispatch(t.db, {
@@ -239,6 +247,8 @@ test("T10 配信障害・重複配信と会計commitの独立", async () => {
       ids[0],
       "token",
       async () => new Response(null, { status: 503 }),
+      "line",
+      "line",
     ),
   );
   let sends = 0;
@@ -246,8 +256,15 @@ test("T10 配信障害・重複配信と会計commitの独立", async () => {
     sends++;
     return new Response(null, { status: 200 });
   };
-  await deliver(t.db, ids[0], "token", send);
-  await deliver(t.db, ids[0], "token", send);
+  globalThis.fetch = async () => new Response(null, { status: 404 });
+  try {
+    await assert.rejects(deliver(t.db, ids[0], "token", send, "line", "line"));
+    assert.equal(sends, 0);
+  } finally {
+    globalThis.fetch = stubLine;
+  }
+  await deliver(t.db, ids[0], "token", send, "line", "line");
+  await deliver(t.db, ids[0], "token", send, "line", "line");
   assert.equal(sends, 1);
   assert.equal(
     t.scalar("select balance from balances where account='cash'"),
@@ -255,8 +272,9 @@ test("T10 配信障害・重複配信と会計commitの独立", async () => {
   );
 });
 test("T11,T16,T17,T18 証憑境界、同一明細、孤立回収・自動照合の禁止", async () => {
-  const t = await fixture(),
-    objects = bucket(t),
+  const t = await fixture();
+  bindForHTTP(t);
+  const objects = bucket(t),
     a = await t.actor();
   const { id } = await upload(t.db, t.bucket, a, "f", png, "r");
   assert.equal((await api(t, "evidence/" + id)).status, 200);
@@ -266,7 +284,7 @@ test("T11,T16,T17,T18 証憑境界、同一明細、孤立回収・自動照合�
         headers: { "X-Workspace-Id": "south" },
       })
     ).status,
-    404,
+    403,
   );
   assert.equal((await api(t, "evidence/" + id, "bb")).status, 404);
   const b = {
@@ -310,6 +328,7 @@ test("T11,T16,T17,T18 証憑境界、同一明細、孤立回収・自動照合�
 });
 test("T12 障害注入で状態・仕訳・予約・監査・outbox・冪等結果を全件ロールバック", async () => {
   const t = await fixture();
+  bindForHTTP(t);
   await t.income();
   const p = await t.submit();
   await t.vote(p);
@@ -447,6 +466,7 @@ for (const scenario of ["reserve", "cancel", "retry", "purchase-transfer"])
   });
 test("T19 SQLiteバックアップを別DBに復元し残高とFKを照合", async (ctx) => {
   const t = await fixture();
+  bindForHTTP(t);
   await t.income();
   const p = await t.submit();
   await t.vote(p);
@@ -465,6 +485,7 @@ test("T19 SQLiteバックアップを別DBに復元し残高とFKを照合", asy
 });
 test("未設定方針・自己票・取消権限・超過額・証憑必須", async () => {
   const t = await fixture();
+  bindForHTTP(t);
   t.raw.exec(
     "UPDATE workspaces SET policy=json_set(policy,'$.evidenceRequired',json('true'))",
   );
@@ -489,6 +510,7 @@ test("未設定方針・自己票・取消権限・超過額・証憑必須", as
 });
 test("生成した操作列で確定仕訳の貸借一致と業務キーの一意性を保つ", async () => {
   const t = await fixture();
+  bindForHTTP(t);
   let seed = 7891;
   const next = () => {
     seed = (1664525 * seed + 1013904223) >>> 0;
