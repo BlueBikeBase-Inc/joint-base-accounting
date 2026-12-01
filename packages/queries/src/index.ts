@@ -25,8 +25,9 @@ export async function summary(
       requireThat(/^\d{4}-(0[1-9]|1[0-2])$/.test(month));
       return db.all(
         stmt(
-          "SELECT coalesce(sum(CASE WHEN a.kind='INCOME' THEN CASE l.side WHEN 'CREDIT' THEN l.amount ELSE -l.amount END ELSE 0 END),0) income,coalesce(sum(CASE WHEN a.kind='EXPENSE' THEN CASE l.side WHEN 'DEBIT' THEN l.amount ELSE -l.amount END ELSE 0 END),0) expense FROM entries e JOIN lines l ON l.w=e.w AND l.e=e.id JOIN accounts a ON a.w=l.w AND a.id=l.account WHERE e.w=? AND strftime('%Y-%m',e.occurred,'+9 hours')=? AND e.status='POSTED'" +
+          "SELECT strftime('%Y-%m',?) month,coalesce(sum(CASE WHEN a.kind='INCOME' THEN CASE l.side WHEN 'CREDIT' THEN l.amount ELSE -l.amount END ELSE 0 END),0) income,coalesce(sum(CASE WHEN a.kind='EXPENSE' THEN CASE l.side WHEN 'DEBIT' THEN l.amount ELSE -l.amount END ELSE 0 END),0) expense FROM entries e JOIN lines l ON l.w=e.w AND l.e=e.id JOIN accounts a ON a.w=l.w AND a.id=l.account WHERE e.w=? AND strftime('%Y-%m',e.occurred,'+9 hours')=? AND e.status='POSTED'" +
             gate,
+          month + "-01",
           c.workspace,
           month,
           ...c.gate.args,

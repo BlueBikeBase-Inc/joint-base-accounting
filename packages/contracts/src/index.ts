@@ -60,6 +60,7 @@ export type Screen =
   | "reports"
   | "transactions"
   | "purchases"
+  | "advances"
   | "incomes"
   | "evidence"
   | "members";

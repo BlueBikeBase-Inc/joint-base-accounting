@@ -330,3 +330,35 @@ test("BOT15 旧観測の遅延再送で退出済みグループの連携候補�
     /PERMISSION_DENIED/,
   );
 });
+test("v0.3 会計メニューの完全一致・タップ操作・非公開時の戻り口", async () => {
+  const f = await setup(),
+    id = await f.bind();
+  await f.event("会計メニューについて相談");
+  assert.equal(f.replies.length, 0);
+  await f.event("会計メニュー");
+  const menu = f.replies.at(-1),
+    actions = menu.contents.body.contents
+      .filter((x) => x.type === "button")
+      .map((x) => x.action);
+  assert.deepEqual(
+    actions
+      .filter((x) => x.type === "message")
+      .map((x) => x.text)
+      .sort(),
+    ["/残高", "/収支", "/履歴", "/承認待ち"].sort(),
+  );
+  for (const a of actions.filter((x) => x.type === "uri"))
+    assert.equal(new URL(a.uri).searchParams.get("b"), id);
+  assert.deepEqual(
+    actions
+      .filter((x) => x.type === "uri")
+      .map((x) => new URL(x.uri).searchParams.get("screen")),
+    ["incomes", "purchases", "purchases", "advances", "dashboard"],
+  );
+  await f.event("/残高");
+  assert.equal(f.replies.at(-1).contents.body.contents.length, 1);
+  assert.equal(
+    f.replies.at(-1).quickReply.items[0].action.text,
+    "会計メニュー",
+  );
+});

@@ -1,20 +1,21 @@
+import { initLIFF } from "./src/session.js";
+import { purchases } from "./src/purchases.js";
+import { evidence } from "./src/evidence.js";
+import {
+  by,
+  node,
+  money,
+  jst,
+  button,
+  confirmAction,
+  table,
+  save,
+} from "./src/ui.js";
+import { policyForm } from "./src/policy.js";
+import { createClient } from "./src/client.ts";
+import { jp, yen, instantJST, localJST } from "./src/labels.ts";
+import { incomeFields } from "./src/income.ts";
 import { balances } from "./src/balances.jsx";
-const by = (id) => document.getElementById(id);
-const node = (tag, text) => {
-  const el = document.createElement(tag);
-  if (text != null) el.textContent = text;
-  return el;
-};
-const money = (n) =>
-  new Intl.NumberFormat("ja-JP", { style: "currency", currency: "JPY" }).format(
-    n,
-  );
-const jst = (d) =>
-  new Intl.DateTimeFormat("ja-JP", {
-    timeZone: "Asia/Tokyo",
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(new Date(d));
 let linkedPurchase = null;
 let workspace = "",
   membership,
@@ -22,7 +23,8 @@ let workspace = "",
   page = "",
   generation = 0;
 const titles = {
-  dashboard: "資金残高",
+  dashboard: "ホーム",
+  more: "その他",
   purchases: "購入申請",
   incomes: "収入登録",
   transactions: "取引履歴",
@@ -34,53 +36,14 @@ const titles = {
   evidence: "証憑・照合",
   advances: "立替精算",
 };
-const states = {
-  APPROVED: "承認済み",
-  CANCELLED: "取消済み",
-  PURCHASED: "購入済み",
-  PENDING: "承認待ち",
-  REJECTED: "却下",
-  DRAFT: "下書き",
-};
-const errors = {
-  INVALID_INPUT: "入力内容を確認してください。",
-  MEMBERSHIP_NOT_APPROVED: "拠点の承認をお待ちください。",
-  PERMISSION_DENIED: "この操作の権限がありません。",
-  POLICY_UNCONFIGURED: "この拠点の運営ルールは未設定です。",
-  VERSION_CONFLICT: "他の操作で更新されました。一覧を開き直してください。",
-  EVIDENCE_REQUIRED: "利用できる証憑を添付してください。",
-  APPROVAL_REQUIRED: "再承認が必要です。",
-  INVALID_STATE_TRANSITION: "現在の状態では実行できません。",
-};
-async function api(path, body, key, raw = false) {
-  const headers = { "X-Workspace-Id": workspace };
-  if (body !== undefined) {
-    headers["Idempotency-Key"] = key;
-    headers["content-type"] = raw
-      ? "application/octet-stream"
-      : "application/json";
+const api = createClient(() => workspace);
+async function pages(api, route) {
+  const rows = [];
+  for (let offset = 0; ; offset += 100) {
+    const batch = await api(route + "?limit=100&offset=" + offset);
+    rows.push(...batch);
+    if (batch.length < 100) return rows;
   }
-  const response = await fetch("/api/" + path, {
-    method: body === undefined ? "GET" : "POST",
-    headers,
-    body: body === undefined ? undefined : raw ? body : JSON.stringify(body),
-  });
-  const data = await response.json();
-  if (!response.ok) {
-    const e = new Error(
-      errors[data.error?.code] ?? data.error?.code ?? "通信エラー",
-    );
-    e.status = response.status;
-    throw e;
-  }
-  return data;
-}
-function button(label, fn) {
-  const b = node("button", label);
-  b.type = "button";
-  b.onclick = () =>
-    Promise.resolve(fn()).catch((e) => (by("message").textContent = e.message));
-  return b;
 }
 function form(container, title, fields, action) {
   const f = node("form");
@@ -89,7 +52,10 @@ function form(container, title, fields, action) {
   for (const [key, label, type = "text", choices] of fields) {
     const l = node("label", label),
       i = node(choices ? "select" : "input");
+    i.name = key;
+    i.setAttribute("aria-label", label);
     if (choices) {
+      i.multiple = type === "multiple";
       for (const [v, n] of choices) {
         const o = node("option", n);
         o.value = v;
@@ -97,9 +63,11 @@ function form(container, title, fields, action) {
       }
     } else {
       i.type = type;
+      if (type === "datetime-local") i.value = localJST();
       if (type === "number") {
         i.min = 1;
         i.step = 1;
+        i.max = Number.MAX_SAFE_INTEGER;
       }
       if (type === "file")
         i.accept = "image/png,image/jpeg,text/csv,application/pdf";
@@ -109,248 +77,170 @@ function form(container, title, fields, action) {
     f.append(l);
     inputs[key] = i;
   }
-  const ok = node("button", "登録");
+  const context = workspace;
+  const ok = node("button", "確認する");
   ok.type = "submit";
   f.append(ok);
   container.append(f);
-  let key = crypto.randomUUID();
-  f.oninput = () => (key = crypto.randomUUID());
+  let key = crypto.randomUUID(),
+    busy = false,
+    confirmed = null;
+  f.oninput = () => {
+    key = crypto.randomUUID();
+    confirmed = null;
+  };
   f.onsubmit = async (e) => {
     e.preventDefault();
+    if (busy || workspace !== context) return;
+    const data = Object.fromEntries(
+      Object.entries(inputs).map(([k, i]) => [
+        k,
+        i.type === "number"
+          ? Number(i.value)
+          : i.type === "file"
+            ? i.files[0]
+            : i.multiple
+              ? [...i.selectedOptions].map((o) => o.value)
+              : i.value,
+      ]),
+    );
+    if (
+      Object.values(inputs).some(
+        (i) => i.type === "number" && !Number.isSafeInteger(Number(i.value)),
+      )
+    ) {
+      by("message").textContent = "整数で入力してください。";
+      return;
+    }
+    const details = Object.entries(inputs).map(
+      ([k, i]) =>
+        i.labels[0].firstChild.textContent +
+        "：" +
+        (i.tagName === "SELECT"
+          ? [...i.selectedOptions].map((x) => x.textContent).join("・")
+          : (i.files?.[0]?.name ?? i.value)),
+    );
+    busy = true;
     ok.disabled = true;
     try {
-      const data = Object.fromEntries(
-        Object.entries(inputs).map(([k, i]) => [
-          k,
-          i.type === "number"
-            ? Number(i.value)
-            : i.type === "file"
-              ? i.files[0]
-              : i.value,
-        ]),
-      );
-      await action(data, key);
+      if (!confirmed && !(await confirmAction(title, details))) return;
+      confirmed ??= data;
+      if (context !== workspace || !f.isConnected) return;
+      for (const i of Object.values(inputs)) i.disabled = true;
+      ok.textContent = "送信中…";
+      await action(confirmed, key);
+      if (!f.isConnected) return;
+      f.oninput = null;
+      ok.textContent = "登録済み";
+      if (page === "incomes") {
+        page = "dashboard";
+        history.replaceState(null, "", location.pathname);
+      }
       await refresh();
       by("message").textContent = "登録しました。";
     } catch (error) {
-      by("message").textContent = error.message;
+      by("message").textContent =
+        error instanceof TypeError
+          ? "通信に失敗しました。同じ内容で再送できます。"
+          : error.message;
+      ok.textContent = "再試行";
     } finally {
-      ok.disabled = false;
+      for (const i of Object.values(inputs)) i.disabled = false;
+      busy = false;
+      if (ok.textContent !== "登録済み") ok.disabled = false;
     }
   };
+  return f;
 }
-function save(blob, name) {
-  const url = URL.createObjectURL(blob),
-    a = node("a");
-  a.href = url;
-  a.download = name;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-function table(root, head, rows) {
-  const t = node("table"),
-    h = node("tr");
-  head.forEach((x) => h.append(node("th", x)));
-  t.append(h);
-  for (const row of rows) {
-    const tr = node("tr");
-    row.forEach((x) => tr.append(node("td", x)));
-    t.append(tr);
-  }
-  root.append(t);
-}
-const yn = [
-  ["YES", "賛同"],
-  ["NO", "反対"],
-];
-const reasons = [
-  ["OUT_OF_STOCK", "在庫切れ"],
-  ["PRICE_CHANGED", "価格変更"],
-  ["NO_LONGER_NEEDED", "不要になった"],
-  ["ALTERNATIVE_SELECTED", "代替品を選択"],
-  ["INPUT_ERROR", "入力誤り"],
-  ["OTHER", "その他"],
-];
-async function render(root, view) {
+async function render(root, view, workspace) {
+  const api = createClient(() => workspace),
+    allRows = (route) => pages(api, route);
   if (view === "dashboard") {
-    root.dispose = balances(root, await api(view));
-  } else if (view === "purchases") {
-    form(
+    const [funds, pending, monthly, recent] = await Promise.all([
+      api(view),
+      api("summary/pending"),
+      api("summary/monthly"),
+      api("summary/recent"),
+    ]);
+    root.dispose = balances(
       root,
-      "新規購入申請",
-      [
-        ["item", "商品"],
-        ["quantity", "数量", "number"],
-        ["store", "店舗"],
-        ["estimate", "予定額（円）", "number"],
-        ["purpose", "目的"],
-      ],
-      (b, k) => api(view, b, k),
+      funds,
+      pending[0],
+      monthly[0],
+      recent,
+      navigate,
     );
-    const pending = await api("summary/pending");
-    root.append(node("p", "承認待ち " + pending[0].count + "件"));
-    for (const p of linkedPurchase
-      ? [await api("purchases/" + encodeURIComponent(linkedPurchase))]
-      : await api(view)) {
-      const c = node("article");
-      c.append(
-        node("h2", p.item + "　" + money(p.estimate)),
-        node(
-          "p",
-          (states[p.status] ?? p.status) + "　" + p.store + "　" + p.purpose,
-        ),
-        node("small", jst(p.created)),
-      );
-      const path = "purchases/" + p.id + "/",
-        v = { expectedVersion: p.version };
-      c.append(
-        node(
-          "p",
-          "賛同 " +
-            p.yes_count +
-            "票／必要 " +
-            p.required_count +
-            "票（対象 " +
-            p.eligible_count +
-            "人）",
-        ),
-      );
-      if (p.status === "PENDING" && p.yes_count >= p.required_count)
-        c.append(
-          node(
-            "p",
-            "必要票数に到達しました。資金予約が成立するまで購入を確定できません。",
-          ),
-        );
-      if (p.status === "PENDING")
-        form(
-          c,
-          "投票",
-          [
-            ["decision", "判断", "", yn],
-            ["comment", "コメント"],
-          ],
-          (b, k) =>
-            api(path + "vote", { ...v, ...b, comment: b.comment || null }, k),
-        );
-      if (["APPROVED", "PENDING", "DRAFT"].includes(p.status))
-        form(
-          c,
-          "購入前の取消",
-          [
-            ["reason", "理由", "", reasons],
-            ["note", "補足（その他の場合は必須）"],
-          ],
-          (b, k) =>
-            api(path + "cancel", { ...v, ...b, note: b.note || null }, k),
-        );
-      if (p.status === "APPROVED")
-        form(
-          c,
-          "購入確定",
-          [
-            ["actualAmount", "実額（円）", "number"],
-            [
-              "paymentMethod",
-              "支払方法",
-              "",
-              [
-                ["DIRECT", "拠点から支払い"],
-                ["ADVANCE", "個人立替"],
-              ],
-            ],
-            ["paymentAccountId", "支払勘定ID"],
-            ["occurredAt", "購入日時", "datetime-local"],
-            ["file", "証憑", "file"],
-          ],
-          async (b, k) => {
-            const { file, ...data } = b;
-            const evidenceIds = file
-              ? [(await api("evidence", file, k + "-file", true)).id]
-              : [];
-            await api(
-              path + "complete",
-              {
-                ...v,
-                ...data,
-                occurredAt: new Date(b.occurredAt).toISOString(),
-                evidenceIds,
-              },
-              k,
-            );
-          },
-        );
-      if (p.reason)
-        c.append(
-          node(
-            "p",
-            "取消理由 " +
-              (reasons.find(([v]) => v === p.reason)?.[1] ?? p.reason) +
-              " " +
-              (p.note ?? ""),
-          ),
-        );
-      root.append(c);
+  } else if (view === "more") {
+    for (const [category, items] of [
+      ["会計・帳簿", ["incomes", "reports", "advances"]],
+      ["証憑・照合", ["evidence"]],
+      ["組織管理", ["members", "policy"]],
+      ["LINE・通知", ["line-groups"]],
+      ["監査", ["audit-logs"]],
+    ]) {
+      const available = items.filter(allowed);
+      if (!available.length) continue;
+      const section = node("article");
+      section.append(node("h2", category));
+      for (const key of available)
+        section.append(button(titles[key], () => navigate(key)));
+      root.append(section);
     }
+  } else if (view === "purchases") {
+    await purchases(root, { form, api, allRows, membership, linkedPurchase });
   } else if (view === "incomes") {
-    form(
-      root,
-      "入金の記録",
-      [
-        ["description", "内容"],
-        [
-          "category",
-          "区分",
-          "",
-          [
-            ["売上", "売上"],
-            ["会費", "会費"],
-            ["その他", "その他"],
-          ],
-        ],
-        ["amount", "金額（円）", "number"],
-        ["paymentAccountId", "入金勘定ID"],
-        ["incomeAccountId", "収益勘定ID"],
-        ["occurredAt", "取引日時", "datetime-local"],
-      ],
-      (b, k) =>
-        api(
-          view,
-          { ...b, occurredAt: new Date(b.occurredAt).toISOString() },
-          k,
+    const accounts = await allRows("accounts"),
+      fields = incomeFields(accounts);
+    if (!fields) {
+      root.append(
+        node(
+          "p",
+          "入金先または収益科目が設定されていません。オーナーに確認してください。",
         ),
+      );
+      return;
+    }
+    root.append(
+      node(
+        "p",
+        "区分は受領の目的、収益科目は帳簿の分類です。借入・預り金・資金移動はここで登録できません。",
+      ),
+    );
+    form(root, "入金の記録", fields, (b, k) =>
+      api(view, { ...b, occurredAt: instantJST(b.occurredAt) }, k),
     );
   } else if (view === "transactions") {
-    const recent = await api("summary/recent");
-    if (recent.length)
-      table(
-        root,
-        ["直近の取引日", "仕訳額"],
-        recent.map((r) => [r.day, money(r.amount)]),
-      );
-    table(
-      root,
-      ["日時（日本時間）", "種類", "仕訳ID", "参照"],
-      (await api(view)).map((e) => [jst(e.occurred), e.source, e.id, e.ref]),
-    );
-    form(
-      root,
-      "収入の訂正（逆仕訳）",
-      [
-        ["original", "元仕訳ID"],
-        ["occurredAt", "訂正日時", "datetime-local"],
-        ["reason", "訂正理由"],
-      ],
-      (b, k) =>
-        api(
-          "transactions/" + encodeURIComponent(b.original) + "/reverse",
-          {
-            reason: b.reason,
-            occurredAt: new Date(b.occurredAt).toISOString(),
-          },
-          k,
+    const entries = await allRows(view);
+    if (!entries.length) root.append(node("p", "取引はまだありません。"));
+    for (const e of entries) {
+      const c = node("article"),
+        d = node("details");
+      c.append(
+        node("h2", e.description || jp(e.source)),
+        node(
+          "p",
+          jst(e.occurred) + "　" + jp(e.source) + "　仕訳額 " + money(e.amount),
         ),
-    );
+      );
+      d.append(node("summary", "取引詳細"), node("small", "仕訳番号 " + e.id));
+      if (e.canReverse)
+        form(
+          d,
+          "この収入を訂正",
+          [
+            ["occurredAt", "訂正日時（日本時間）", "datetime-local"],
+            ["reason", "訂正理由"],
+          ],
+          (b, k) =>
+            api(
+              "transactions/" + encodeURIComponent(e.id) + "/reverse",
+              { ...b, occurredAt: instantJST(b.occurredAt) },
+              k,
+            ),
+        );
+      c.append(d);
+      root.append(c);
+    }
   } else if (view === "audit-logs") {
     table(
       root,
@@ -412,7 +302,7 @@ async function render(root, view) {
         ]) {
           f.append(node("h3", title));
           for (const k of keys) {
-            const l = node("label", k),
+            const l = node("label", jp(k)),
               i = node("input");
             i.type = "checkbox";
             i.checked = selected.includes(k);
@@ -423,20 +313,38 @@ async function render(root, view) {
         }
         const selected = (m) =>
           [...m].filter(([, i]) => i.checked).map(([k]) => k);
-        f.append(
-          button("設定を保存", async () => {
+        const submit = node("button", "公開・通知設定を確認");
+        submit.type = "submit";
+        f.append(submit);
+        let requestKey = crypto.randomUUID();
+        f.oninput = () => (requestKey = crypto.randomUUID());
+        f.onsubmit = async (e) => {
+          e.preventDefault();
+          if (submit.disabled) return;
+          submit.disabled = true;
+          const scopes = selected(scope),
+            topics = selected(events);
+          try {
+            if (
+              !(await confirmAction("公開・通知設定", [
+                "グループ全員に公開：" + (scopes.map(jp).join("、") || "なし"),
+                "通知：" + (topics.map(jp).join("、") || "なし"),
+              ])) ||
+              !f.isConnected
+            )
+              return;
             await api(
               view + "/" + row.id + "/group-policy",
-              {
-                expectedVersion: row.version,
-                scopes: selected(scope),
-                topics: selected(events),
-              },
-              crypto.randomUUID(),
+              { expectedVersion: row.version, scopes, topics },
+              requestKey,
             );
-            await show(view);
-          }),
-        );
+            if (f.isConnected) await show(view);
+          } catch (error) {
+            by("message").textContent = error.message;
+          } finally {
+            submit.disabled = false;
+          }
+        };
         card.append(f);
         form(card, "連携を解除", [], (_, k) =>
           api(
@@ -451,32 +359,15 @@ async function render(root, view) {
   } else if (view === "policy") {
     const current = await api("policy");
     const value = current?.policy ? JSON.parse(current.policy) : null;
-    root.append(
-      node("p", value ? "現在のルール版 " + value.version : "運営ルール未設定"),
-    );
-    form(
-      root,
-      "運営で合意した設定を適用",
-      [["settings", "設定 JSON"]],
-      (b, k) =>
-        api(
-          "policy",
-          {
-            policy: JSON.parse(b.settings),
-            expectedVersion: value?.version ?? 0,
-          },
-          k,
-        ),
-    );
-    if (value)
-      root.querySelector("input").value = JSON.stringify({
-        ...value,
-        version: value.version + 1,
-      });
+    const [members, accounts] = await Promise.all([
+      allRows("members"),
+      allRows("accounts"),
+    ]);
+    policyForm(root, value, members, accounts, form, api);
   } else if (view === "members") {
     for (const m of await api("members")) {
       const c = node("article");
-      c.append(node("p", m.id + "　" + m.role + "　" + m.status));
+      c.append(node("p", m.label + "　" + jp(m.role) + "　" + jp(m.status)));
       if (m.status === "PENDING")
         form(
           c,
@@ -540,143 +431,94 @@ async function render(root, view) {
       root.append(c);
     }
   } else if (view === "advances") {
-    for (const d of await api("advances")) {
+    const advances = await allRows("advances");
+    if (!advances.length) root.append(node("p", "未精算の立替はありません。"));
+    for (const d of advances) {
       const c = node("article");
-      c.append(node("h2", money(d.amount)), node("p", "立替者 " + d.member));
-      form(
-        c,
-        "精算を記帳",
-        [["occurredAt", "精算日時", "datetime-local"]],
-        (b, k) =>
-          api(
-            "transactions/" + d.e + "/settle",
-            { occurredAt: new Date(b.occurredAt).toISOString() },
-            k,
-          ),
+      c.append(
+        node("h2", money(d.amount)),
+        node(
+          "p",
+          "立替者 " +
+            (d.member === membership.id
+              ? "自分"
+              : "会員 · " + d.member.slice(0, 8)),
+        ),
       );
+      if (d.canSettle)
+        form(
+          c,
+          "精算を記帳",
+          [["occurredAt", "精算日時", "datetime-local"]],
+          (b, k) =>
+            api(
+              "transactions/" + d.e + "/settle",
+              { occurredAt: instantJST(b.occurredAt) },
+              k,
+            ),
+        );
       root.append(c);
     }
   } else if (view === "evidence") {
-    form(root, "原本を保存", [["file", "原本", "file"]], async (b, k) => {
-      if (!b.file) throw Error("ファイルを選択してください。");
-      await api("evidence", b.file, k, true);
-    });
-    const files = await api("evidence");
-    for (const f of files) {
-      const c = node("article");
-      c.append(
-        node("p", f.id + "　" + f.verification),
-        button("原本をダウンロード", async () => {
-          const r = await fetch("/api/evidence/" + f.id, {
-            headers: { "X-Workspace-Id": workspace },
-          });
-          if (!r.ok) throw Error("原本を取得できません。");
-          save(await r.blob(), f.id);
-        }),
-      );
-      root.append(c);
-    }
-    form(
-      root,
-      "CSV明細取込",
-      [
-        ["file", "共通書式のCSV", "file"],
-        ["source", "取得元"],
-        ["externalAccountId", "外部口座ID"],
-      ],
-      async (b, k) => {
-        if (!b.file) throw Error("CSVを選択してください。");
-        const file = await api("evidence", b.file, k + "-file", true);
-        await api(
-          "imports",
-          {
-            source: b.source,
-            externalAccountId: b.externalAccountId,
-            evidenceId: file.id,
-            csv: await b.file.text(),
-          },
-          k,
-        );
-      },
-    );
-    const items = await api("statements");
-    table(
-      root,
-      ["明細ID", "取引先", "金額"],
-      items.map((i) => [i.id, i.merchant, money(i.amount)]),
-    );
-    form(
-      root,
-      "入出金と仕訳の照合",
-      [
-        ["statementId", "明細ID"],
-        ["entryId", "仕訳ID"],
-        ["fundAccountId", "資金勘定ID"],
-        ["matchedAmount", "割当額", "number"],
-        ["basis", "照合根拠"],
-      ],
-      (b, k) => api("matches", b, k),
-    );
-    form(
-      root,
-      "実残高の照合",
-      [
-        ["accountId", "資金勘定ID"],
-        ["asOf", "照合時点", "datetime-local"],
-        ["actualBalance", "実残高（円）"],
-        ["evidenceId", "根拠の証憑ID"],
-        ["reason", "確認内容"],
-      ],
-      (b, k) =>
-        api(
-          "reconciliations",
-          {
-            ...b,
-            actualBalance: Number(b.actualBalance),
-            asOf: new Date(b.asOf).toISOString(),
-          },
-          k,
-        ),
-    );
+    await evidence(root, { form, api, allRows, workspace });
   } else if (view === "reports") {
     const input = node("input");
     input.type = "month";
     input.value = new Date(Date.now() + 32400000).toISOString().slice(0, 7);
-    const monthTotal = await api("summary/monthly?month=" + input.value);
-    root.append(
-      node(
-        "p",
-        "今月の収入 " +
-          money(monthTotal[0].income) +
-          "　費用 " +
-          money(monthTotal[0].expense),
-      ),
-    );
+    input.setAttribute("aria-label", "集計する月");
     const output = node("section");
+    let renderId = 0;
+    async function monthReport() {
+      const month = input.value,
+        current = ++renderId;
+      output.replaceChildren();
+      if (!month) return;
+      const [totals, lines] = await Promise.all([
+        api("summary/monthly?month=" + month),
+        api("reports/monthly?month=" + month),
+      ]);
+      if (renderId !== current) return;
+      const t = totals[0];
+      output.append(
+        node("h2", month + " 月次集計"),
+        node(
+          "p",
+          "収益 " +
+            money(t.income) +
+            "　費用 " +
+            money(t.expense) +
+            "　差引 " +
+            money(t.income - t.expense),
+        ),
+        node("p", "取引日に基づく収益と費用の集計です。"),
+      );
+      table(
+        output,
+        ["科目", "借貸", "金額"],
+        lines.map((r) => [
+          r.name,
+          r.side === "DEBIT" ? "借方" : "貸方",
+          money(r.amount),
+        ]),
+      );
+    }
+    input.onchange = () =>
+      monthReport().catch((e) => (by("message").textContent = e.message));
+    await monthReport();
     root.append(
       input,
-      button("表示", async () => {
-        output.replaceChildren();
-        table(
-          output,
-          ["勘定", "借貸", "金額"],
-          (await api("reports/monthly?month=" + input.value)).map((r) => [
-            r.account,
-            r.side,
-            money(r.amount),
-          ]),
-        );
-      }),
       button("CSVダウンロード", async () => {
+        const month = input.value,
+          exportWorkspace = workspace;
         let offset = 0;
         const chunks = [];
         for (;;) {
           const r = await fetch(
             "/api/exports/transactions.csv?month=" +
-              input.value +
+              month +
               "&limit=100&offset=" +
               offset,
-            { headers: { "X-Workspace-Id": workspace } },
+            { headers: { "X-Workspace-Id": exportWorkspace } },
           );
           if (!r.ok) throw Error("CSVを取得できません。");
           const text = await r.text(),
@@ -689,31 +531,87 @@ async function render(root, view) {
           new Blob(["\uFEFF", chunks.filter(Boolean).join("\r\n")], {
             type: "text/csv",
           }),
-          input.value + ".csv",
+          month + ".csv",
         );
       }),
       output,
     );
   }
 }
+const admins = ["line-groups", "policy", "members", "audit-logs"];
+function allowed(view) {
+  return (
+    membership?.status === "ACTIVE" &&
+    membership.role !== "VIEWER" &&
+    (!admins.includes(view) || membership.role === "OWNER")
+  );
+}
+function navigate(view) {
+  linkedPurchase = null;
+  history.pushState(
+    { view, workspace },
+    "",
+    location.pathname + "?screen=" + encodeURIComponent(view),
+  );
+  return show(view);
+}
+window.addEventListener("popstate", () => {
+  linkedPurchase = null;
+  refresh().catch((e) => (by("message").textContent = e.message));
+});
 async function show(view) {
+  const content = by("content");
+  content.setAttribute("aria-busy", "true");
   by("content").firstElementChild?.dispose?.();
   page = view;
   const current = ++generation;
   by("title").textContent = titles[view];
+  by("title").focus();
+  by("role").textContent = jp(membership?.role);
+  by("nav")
+    .querySelectorAll("button")
+    .forEach((n) =>
+      n.setAttribute(
+        "aria-current",
+        n.dataset.route ===
+          (["dashboard", "purchases", "transactions"].includes(view)
+            ? view
+            : "more")
+          ? "page"
+          : "false",
+      ),
+    );
   by("message").textContent = "";
   by("content").replaceChildren();
   const root = node("div");
   try {
-    await render(root, view);
+    if (!allowed(view)) throw Error("この操作の権限がありません。");
+    await render(root, view, workspace);
     if (current === generation) by("content").replaceChildren(root);
     else root.dispose?.();
   } catch (e) {
     if (current === generation) by("message").textContent = e.message;
+  } finally {
+    if (current === generation) content.removeAttribute("aria-busy");
   }
 }
+let refreshing = 0;
 async function refresh() {
-  me = await api("me");
+  const ticket = ++refreshing;
+  ++generation;
+  by("content").removeAttribute("aria-busy");
+  by("content").firstElementChild?.dispose?.();
+  by("content").replaceChildren();
+  by("nav").replaceChildren();
+  by("role").textContent = "";
+  if (
+    !new URL(location.href).searchParams.has("screen") &&
+    !history.state?.view
+  )
+    page = "dashboard";
+  const response = await api("me");
+  if (ticket !== refreshing) return;
+  me = response;
   const locationURL = new URL(location.href);
   const target = locationURL.searchParams.get("screen"),
     binding = locationURL.searchParams.get("b");
@@ -727,16 +625,33 @@ async function refresh() {
           encodeURIComponent(binding) +
           (notice ? "?notice=" + encodeURIComponent(notice) : ""),
       );
+      if (ticket !== refreshing) return;
       linkedPurchase = target === "purchases" ? route.purchaseId : null;
       workspace = route.workspace;
     }
+    if (
+      !binding &&
+      history.state?.workspace &&
+      me.memberships.some((m) => m.w === history.state.workspace)
+    )
+      workspace = history.state.workspace;
     page = target;
-    history.replaceState(null, "", location.pathname);
+    if (binding)
+      history.replaceState(
+        {
+          view: target,
+          workspace,
+          binding,
+          notice: locationURL.searchParams.get("notice"),
+        },
+        "",
+        location.href,
+      );
   }
   const selector = by("workspace");
   selector.replaceChildren();
   for (const m of me.memberships) {
-    const option = node("option", m.w + " · " + m.status);
+    const option = node("option", m.name);
     option.value = m.w;
     selector.append(option);
   }
@@ -748,6 +663,7 @@ async function refresh() {
     linkedPurchase = null;
     workspace = selector.value;
     page = "";
+    history.replaceState(null, "", location.pathname);
     refresh().catch((e) => (by("message").textContent = e.message));
   };
   membership = me.memberships.find((m) => m.w === workspace);
@@ -756,43 +672,31 @@ async function refresh() {
   if (membership?.status !== "ACTIVE") {
     by("title").textContent = "拠点参加";
     if (membership)
-      by("content").append(node("p", "会員状態　" + membership.status));
+      by("content").append(node("p", "会員状態　" + jp(membership.status)));
     form(by("content"), "参加申請", [["w", "拠点ID"]], async (b, k) => {
+      await createClient(() => b.w)("members/join", {}, k);
       workspace = b.w;
-      await api("members/join", {}, k);
     });
     return;
   }
-  for (const [key, title] of Object.entries(titles))
-    if (
-      membership.role === "OWNER" ||
-      !["line-groups", "policy", "members", "audit-logs"].includes(key)
-    )
-      by("nav").append(
-        button(title, () => {
-          linkedPurchase = null;
-          return show(key);
-        }),
-      );
+  if (membership.role === "VIEWER") {
+    by("title").textContent = "閲覧会員";
+    by("content").append(
+      node("p", "この拠点で閲覧できる項目はまだ設定されていません。"),
+    );
+    return;
+  }
+  for (const [key, title] of [
+    ["dashboard", "ホーム"],
+    ["purchases", "申請・承認"],
+    ["transactions", "取引履歴"],
+    ["more", "その他"],
+  ]) {
+    const n = button(title, () => navigate(key));
+    n.dataset.route = key;
+    by("nav").append(n);
+  }
   await show(page || "dashboard");
-}
-let sdkReady;
-function initLIFF() {
-  return (sdkReady ??= (async () => {
-    const config = await (await fetch("/config.json")).json();
-    if (!config.liffId) return false;
-    if (!window.liff) {
-      const sdk = node("script");
-      sdk.src = "https://static.line-scdn.net/liff/edge/2/sdk.js";
-      await new Promise((ok, no) => {
-        sdk.onload = ok;
-        sdk.onerror = no;
-        document.head.append(sdk);
-      });
-    }
-    await window.liff.init({ liffId: config.liffId });
-    return true;
-  })());
 }
 async function start() {
   try {

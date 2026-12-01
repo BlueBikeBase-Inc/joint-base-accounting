@@ -1,0 +1,46 @@
+const errors: Record<string, string> = {
+  INVALID_INPUT: "入力内容を確認してください。",
+  MEMBERSHIP_NOT_APPROVED: "拠点の承認をお待ちください。",
+  PERMISSION_DENIED: "この操作の権限がありません。",
+  POLICY_UNCONFIGURED: "この拠点の運営ルールは未設定です。",
+  VERSION_CONFLICT: "他の操作で更新されました。一覧を開き直してください。",
+  EVIDENCE_REQUIRED: "利用できる証憑を添付してください。",
+  APPROVAL_REQUIRED: "再承認が必要です。",
+  INVALID_STATE_TRANSITION: "現在の状態では実行できません。",
+};
+export function createClient(workspace: () => string) {
+  return async function api<T>(
+    path: string,
+    body?: unknown,
+    key?: string,
+    raw = false,
+  ): Promise<T> {
+    const headers: Record<string, string> = { "X-Workspace-Id": workspace() };
+    if (body !== undefined) {
+      headers["Idempotency-Key"] = key ?? "";
+      headers["content-type"] = raw
+        ? "application/octet-stream"
+        : "application/json";
+    }
+    const response = await fetch("/api/" + path, {
+      method: body === undefined ? "GET" : "POST",
+      headers,
+      body:
+        body === undefined
+          ? undefined
+          : raw
+            ? (body as Blob)
+            : JSON.stringify(body),
+    });
+    const data = await response.json();
+    if (!response.ok) {
+      const e = new Error(
+        errors[data.error?.code] ??
+          "処理を完了できません。入力を保持して再試行してください。",
+      );
+      Object.assign(e, { status: response.status });
+      throw e;
+    }
+    return data;
+  };
+}

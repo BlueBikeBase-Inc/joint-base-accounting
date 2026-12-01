@@ -8,7 +8,7 @@ interface Definition {
   query?: SummaryKind;
 }
 export const registry = new Map<string, Definition>([
-  ["/help", { label: "コマンド一覧", screen: "dashboard" }],
+  ["/help", { label: "会計メニュー", screen: "dashboard" }],
   ["/残高", { label: "資金残高", screen: "dashboard", query: "balance" }],
   ["/収支", { label: "今月の収支", screen: "reports", query: "monthly" }],
   ["/履歴", { label: "最近の取引", screen: "transactions", query: "recent" }],
@@ -18,5 +18,7 @@ export const registry = new Map<string, Definition>([
   ["/会計", { label: "会計ホーム", screen: "dashboard" }],
 ]);
 export function parse(text: unknown) {
-  return typeof text === "string" ? registry.get(text.trim()) : undefined;
+  if (typeof text !== "string") return;
+  const command = text.trim();
+  return registry.get(command === "会計メニュー" ? "/help" : command);
 }

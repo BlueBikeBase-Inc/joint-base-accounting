@@ -4,7 +4,7 @@ import {
   requireThat,
   string,
 } from "../../../packages/shared-kernel/src/index.ts";
-import { parse } from "./registry.ts";
+import { parse, registry } from "./registry.ts";
 import { present } from "./presenter.ts";
 interface Event {
   webhookEventId: string;
@@ -74,7 +74,7 @@ export async function controller(
         event: id,
         timestamp: e.timestamp,
       };
-      const help = e.message.text?.trim() === "/help";
+      const help = cmd === registry.get("/help");
       if (help) await port.observe(principal);
       const result = await port.read(principal, cmd.query, correlation);
       if (!result) {
@@ -88,6 +88,7 @@ export async function controller(
         cmd.query,
         result.data,
         help,
+        (screen) => deepLink(c.liff, screen, result.binding),
       );
       const response = await send("https://api.line.me/v2/bot/message/reply", {
         method: "POST",

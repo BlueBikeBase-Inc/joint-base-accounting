@@ -26,3 +26,8 @@
 
 ## v0.2 LINEグループポータル
 追加API、失敗応答、連携・解除・深いリンクの契約は hybrid/security-api.md を参照。BOTのWebhookは現行の8コマンドを処理する。旧版の単純な受信記録の説明はこの追補で更新する。
+
+## v0.3 表示用Queryの追加項目
+会員・拠点・セッション条件、変更系APIはv0.2を継承する。GET /api/me の memberships に拠点 name、管理者専用 GET /api/members に短縮会員番号 label を追加。個人のLINE表示名やsubjectを新たに収集・表示しない。
+GET /api/purchases と詳細の canVote は本人の有権者スナップショットと既投票を照合する。GET /api/advances の canSettle は購入時に保存した精算者に基づく。GET /api/transactions は当該拠点の借方合計 amount、利用可能な摘要 description、収入訂正の表示条件 canReverse を返し、取引日降順で並べる。canReverse は資金条件を確約しない。実行時にCommandが所属・権限・資金・履歴を再検査する。
+GET /api/reports/monthly の name は科目名。summary/monthly は集計対象月 month も返す。区分・科目ID・取引日は従来どおりの型。データベース移行は不要。新UIとAPIは同じリビジョンを組にして提供する。

@@ -1,31 +1,90 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
-const currency = new Intl.NumberFormat("ja-JP", {
-  style: "currency",
-  currency: "JPY",
-});
-export function balances(container, accounts) {
+import { yen, jp } from "./labels.ts";
+export function balances(
+  container,
+  accounts,
+  pending,
+  month,
+  recent,
+  navigate,
+) {
   const root = createRoot(container);
   flushSync(() =>
     root.render(
-      accounts.length ? (
-        accounts.map((a) => (
-          <article key={a.id}>
-            <h2>{a.name}</h2>
-            <div className="money">
-              使用可能額 {currency.format(a.available)}
-            </div>
-            <p>
-              帳簿残高 {currency.format(a.book)}　予約{" "}
-              {currency.format(a.reserved)}　未精算{" "}
-              {currency.format(a.unsettled)}
-            </p>
-          </article>
-        ))
-      ) : (
-        <p>資金勘定が登録されていません。</p>
-      ),
+      <div className="home-grid">
+        <section className="funds">
+          {accounts.length ? (
+            accounts.map((a) => (
+              <article className="fund" key={a.id}>
+                <span>{a.name}</span>
+                <h2>現在使えるお金</h2>
+                <strong className="money">{yen(a.available)}</strong>
+                <dl>
+                  {[
+                    ["帳簿残高", a.book],
+                    ["予約額", a.reserved],
+                    ["未精算額", a.unsettled],
+                  ].map(([k, v]) => (
+                    <div key={k}>
+                      <dt>{k}</dt>
+                      <dd>{yen(v)}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </article>
+            ))
+          ) : (
+            <p>資金勘定がありません。</p>
+          )}
+        </section>
+        <section className="actions">
+          {[
+            ["incomes", "＋", "お金が入った"],
+            ["purchases", "↗", "購入を申請"],
+            ["advances", "⇄", "立替精算"],
+            ["transactions", "≡", "取引を見る"],
+          ].map(([key, icon, label]) => (
+            <button key={key} onClick={() => navigate(key)}>
+              <span aria-hidden="true">{icon}</span>
+              {label}
+            </button>
+          ))}
+        </section>
+        <button className="pending" onClick={() => navigate("purchases")}>
+          承認待ち <b>{pending.count}件</b>　›
+        </button>
+        <article>
+          <h2>今月の収益・費用</h2>
+          <dl>
+            {[
+              ["収益", month.income],
+              ["費用", month.expense],
+              ["差引", month.income - month.expense],
+            ].map(([k, v]) => (
+              <div key={k}>
+                <dt>{k}</dt>
+                <dd>{yen(v)}</dd>
+              </div>
+            ))}
+          </dl>
+        </article>
+        <article>
+          <h2>最近の取引</h2>
+          {recent.length ? (
+            recent.map((r, i) => (
+              <div className="tx" key={i}>
+                <small>{r.day}</small>
+                <span>{jp(r.source)}</span>
+                <b>{yen(r.amount)}</b>
+              </div>
+            ))
+          ) : (
+            <p>取引はまだありません。</p>
+          )}
+        </article>
+      </div>,
     ),
   );
   return () => root.unmount();

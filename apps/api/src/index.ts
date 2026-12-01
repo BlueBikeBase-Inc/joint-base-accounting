@@ -150,13 +150,18 @@ async function query(
       Number.isSafeInteger(offset) &&
       offset >= 0,
   );
+  const purchaseSelect =
+    "SELECT p.*,EXISTS(SELECT 1 FROM eligible v WHERE v.w=p.w AND v.p=p.id AND v.m=?) AND NOT EXISTS(SELECT 1 FROM votes v WHERE v.w=p.w AND v.p=p.id AND v.m=?) canVote FROM purchase_overview p WHERE p.w=?";
+  const txSelect =
+    "SELECT e.*, (SELECT sum(amount) FROM lines l WHERE l.w=e.w AND l.e=e.id AND l.side='DEBIT') amount,coalesce((SELECT json_extract(a.detail,'$.description') FROM audit a WHERE a.w=e.w AND a.target=e.id AND a.action='journal.posted' LIMIT 1),(SELECT item FROM purchases p WHERE p.w=e.w AND p.id=e.ref AND e.source='PURCHASE'),'') description, e.source='INCOME' AND NOT EXISTS(SELECT 1 FROM entries x WHERE x.w=e.w AND x.reversal=e.id) AND EXISTS(SELECT 1 FROM workspaces ws,json_each(ws.policy,'$.reversalMembers') rm WHERE ws.id=e.w AND rm.value=?) canReverse FROM entries e WHERE e.w=? AND e.status='POSTED'";
   const tables: Record<string, string> = {
     accounts: "SELECT w,id,name,kind FROM accounts WHERE active=1 AND w=?",
     advances:
-      "SELECT w,e,member,amount,fund FROM advances WHERE settled IS NULL AND w=?",
-    members: "SELECT w,id,role,status,version FROM members WHERE w=?",
-    purchases: "SELECT * FROM purchase_overview WHERE w=?",
-    transactions: "SELECT * FROM entries WHERE w=? AND status='POSTED'",
+      "SELECT d.w,d.e,d.member,d.amount,d.fund,EXISTS(SELECT 1 FROM json_each(p.policy,'$.advance.settlers') WHERE value=?) canSettle FROM advances d JOIN entries e ON e.w=d.w AND e.id=d.e JOIN purchases p ON p.w=e.w AND p.id=e.ref WHERE d.settled IS NULL AND d.w=?",
+    members:
+      "SELECT w,id,role,status,version,'会員 · '||substr(id,1,8) label FROM members WHERE w=?",
+    purchases: purchaseSelect,
+    transactions: txSelect,
     "audit-logs": "SELECT * FROM audit WHERE w=?",
   };
   if (path === "line-groups")
@@ -197,13 +202,13 @@ async function query(
     const month = string(url.searchParams.get("month"));
     requireThat(/^\d{4}-(0[1-9]|1[0-2])$/.test(month));
     const sql =
-      "SELECT e.id,e.occurred,l.n,l.account,l.side,l.amount FROM entries e JOIN lines l ON l.w=e.w AND l.e=e.id WHERE e.w=? AND e.status='POSTED' AND strftime('%Y-%m',e.occurred,'+9 hours')=? AND " +
+      "SELECT e.id,e.occurred,l.n,l.account,(SELECT name FROM accounts WHERE w=l.w AND id=l.account) name,l.side,l.amount FROM entries e JOIN lines l ON l.w=e.w AND l.e=e.id WHERE e.w=? AND e.status='POSTED' AND strftime('%Y-%m',e.occurred,'+9 hours')=? AND " +
       gate.sql;
     if (path === "reports/monthly")
       return json(
         await db.all(
           stmt(
-            "SELECT account,side,sum(amount) amount FROM (" +
+            "SELECT account,name,side,sum(amount) amount FROM (" +
               sql +
               ") GROUP BY account,side ORDER BY account,side",
             a.workspace,
@@ -266,7 +271,9 @@ async function query(
   if (path.startsWith("purchases/")) {
     const item = await db.one(
       stmt(
-        "SELECT * FROM purchase_overview WHERE w=? AND id=? AND " + gate.sql,
+        purchaseSelect + " AND p.id=? AND " + gate.sql,
+        a.member,
+        a.member,
         a.workspace,
         path.slice("purchases/".length),
         ...gate.args,
@@ -279,7 +286,18 @@ async function query(
   return json(
     await db.all(
       stmt(
-        tables[path] + " AND " + gate.sql + " ORDER BY 1,2 LIMIT ? OFFSET ?",
+        tables[path] +
+          " AND " +
+          gate.sql +
+          (path === "transactions"
+            ? " ORDER BY e.occurred DESC,e.id DESC"
+            : " ORDER BY 1,2") +
+          " LIMIT ? OFFSET ?",
+        ...(path === "purchases"
+          ? [a.member, a.member]
+          : ["transactions", "advances"].includes(path)
+            ? [a.member]
+            : []),
         a.workspace,
         ...gate.args,
         limit,
@@ -345,7 +363,10 @@ export async function handle(r: Request, env: Env, db = d1(env.DB)) {
       return json({
         userId: u.id,
         memberships: await db.all(
-          stmt("SELECT w,id,status,role FROM members WHERE user=?", u.id),
+          stmt(
+            "SELECT m.w,m.id,m.status,m.role,w.name FROM members m JOIN workspaces w ON w.id=m.w WHERE m.user=?",
+            u.id,
+          ),
         ),
       });
     if (r.method === "GET" && path.startsWith("/api/portal/")) {

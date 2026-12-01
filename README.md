@@ -10,3 +10,6 @@ Node 24.22 以降で npm test。テスト用 SQLite はメモリまたは一時�
 
 ## LINE BOT・MINI App ハイブリッド版 v0.2
 現行設計は docs/specifications/integrated-v0.2.pdf。追加設計と図のソースは docs/hybrid/。初期化は migrations/0001.sql と 0002_line_portal.sql の順。すでに0001適用済みの環境では追加分だけを適用。グループの初期公開・通知は無効。設定、コマンド表、導入判定は docs/hybrid/operations.md と architecture.md。
+
+## v0.3 レビュー
+改修の優先順位は docs/v0.3-plan.md、検証結果・スクリーンショット・レビュー手順は docs/review-v0.3/README.md。既存DBへ変更を適用する手順はありません。
