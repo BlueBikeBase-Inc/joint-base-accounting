@@ -5,7 +5,7 @@ import {
   type Bind,
   type Statement,
 } from "../../contracts/src/index.ts";
-import { requireThat } from "../../shared-kernel/src/index.ts";
+import { Problem, requireThat } from "../../shared-kernel/src/index.ts";
 export const operations = {
   overview: "残高・収支・最近の取引",
   history: "詳しい取引履歴",
@@ -45,6 +45,24 @@ export type VerifiedGroup = {
   subject: string;
   checked: number;
 };
+type Denial =
+  | "entry_missing"
+  | "channel_config_missing"
+  | "channel_mismatch"
+  | "messaging_token_missing"
+  | "db_entry_unknown"
+  | "db_group_departed"
+  | "db_user_channel_unmatched"
+  | "line_http_error"
+  | "line_network_error"
+  | "line_profile_invalid"
+  | "line_user_mismatch";
+
+function deny(reason: Denial, requestId?: string, httpStatus?: number): never {
+  console.warn({ event: "group_access", reason, requestId, httpStatus });
+  throw new Problem("PERMISSION_DENIED");
+}
+
 export async function verifyGroup(
   db: Store,
   u: { id: string; hash: string },
@@ -54,27 +72,36 @@ export async function verifyGroup(
     LINE_SAME_PROVIDER_LOGIN_CHANNEL?: string;
     LINE_ACCESS_TOKEN: string;
   },
+  requestId?: string,
 ): Promise<VerifiedGroup> {
-  requireThat(
-    entry &&
-      env.LINE_CHANNEL_ID &&
-      env.LINE_CHANNEL_ID === env.LINE_SAME_PROVIDER_LOGIN_CHANNEL &&
-      env.LINE_ACCESS_TOKEN,
-    "PERMISSION_DENIED",
-  );
-  const rec = await db.one<{ g: string; since: number; subject: string }>(
+  if (!entry) deny("entry_missing", requestId);
+  if (!env.LINE_CHANNEL_ID || !env.LINE_SAME_PROVIDER_LOGIN_CHANNEL)
+    deny("channel_config_missing", requestId);
+  if (env.LINE_CHANNEL_ID !== env.LINE_SAME_PROVIDER_LOGIN_CHANNEL)
+    deny("channel_mismatch", requestId);
+  if (!env.LINE_ACCESS_TOKEN) deny("messaging_token_missing", requestId);
+  const rec = await db.one<{
+    g: string;
+    since: number;
+    subject: string | null;
+    departed: number;
+  }>(
     stmt(
-      "SELECT e.g,e.since,u.subject FROM group_entries e JOIN users u ON u.id=? AND u.provider=? WHERE e.entry=? AND NOT EXISTS(SELECT 1 FROM line_group_departures d WHERE d.g=e.g AND d.last_leave>=e.since)",
+      "SELECT e.g,e.since,u.subject, EXISTS(SELECT 1 FROM line_group_departures d WHERE d.g=e.g AND d.last_leave>=e.since) departed FROM group_entries e LEFT JOIN users u ON u.id=? AND u.provider=? WHERE e.entry=?",
       u.id,
       env.LINE_CHANNEL_ID,
       entry,
     ),
   );
-  requireThat(rec, "PERMISSION_DENIED");
+  if (!rec) deny("db_entry_unknown", requestId);
+  if (rec.departed) deny("db_group_departed", requestId);
+  if (!rec.subject) deny("db_user_channel_unmatched", requestId);
   const checked = Date.now();
-  await assertLineMember(rec.g, rec.subject, env.LINE_ACCESS_TOKEN);
+  await assertLineMember(rec.g, rec.subject, env.LINE_ACCESS_TOKEN, requestId);
   return {
-    ...rec,
+    g: rec.g,
+    since: rec.since,
+    subject: rec.subject,
     checked,
     entry,
     user: u.id,
@@ -86,21 +113,45 @@ export async function assertLineMember(
   g: string,
   subject: string,
   token: string,
+  requestId?: string,
 ) {
-  const base = "https://api.line.me/v2/bot/group/" + encodeURIComponent(g);
-  const options = {
-    headers: { authorization: "Bearer " + token },
-    redirect: "error" as const,
-  };
-  const profile = await fetch(
-    base + "/member/" + encodeURIComponent(subject),
-    options,
+  const endpoint =
+    "https://api.line.me/v2/bot/group/" +
+    encodeURIComponent(g) +
+    "/member/" +
+    encodeURIComponent(subject);
+  let response: Response;
+  try {
+    response = await fetch(endpoint, {
+      headers: { authorization: "Bearer " + token },
+      redirect: "error",
+    });
+  } catch {
+    deny("line_network_error", requestId);
+  }
+  if (!response.ok) deny("line_http_error", requestId, response.status);
+  let profile: unknown;
+  try {
+    profile = await response.json();
+  } catch (error) {
+    deny(
+      error instanceof SyntaxError
+        ? "line_profile_invalid"
+        : "line_network_error",
+      requestId,
+      response.status,
+    );
+  }
+  if (
+    !profile ||
+    typeof profile !== "object" ||
+    !("userId" in profile) ||
+    typeof profile.userId !== "string" ||
+    !profile.userId
   )
-    .then(async (r) =>
-      r.ok ? ((await r.json()) as { userId?: string }) : null,
-    )
-    .catch(() => null);
-  requireThat(profile?.userId === subject, "PERMISSION_DENIED");
+    deny("line_profile_invalid", requestId, response.status);
+  if (profile.userId !== subject)
+    deny("line_user_mismatch", requestId, response.status);
 }
 export function groupGate(c: VerifiedGroup): Gate {
   return {

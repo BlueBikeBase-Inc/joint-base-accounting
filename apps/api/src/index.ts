@@ -462,10 +462,18 @@ export async function handle(r: Request, env: Env, db = d1(env.DB)) {
       u,
       r.headers.get("X-Group-Entry"),
       env,
+      requestId,
     );
     db = within(db, groupGate(context));
-    if (!post && route === "me")
-      return json(await groupHome(db, context, env.LINE_ACCESS_TOKEN));
+    if (!post && route === "me") {
+      const home = await groupHome(db, context, env.LINE_ACCESS_TOKEN);
+      console.info({
+        event: "group_access",
+        reason: "group_home_verified",
+        requestId,
+      });
+      return json(home);
+    }
     if (post && route === "group/accounts")
       return json(
         await createAccount(
@@ -507,7 +515,12 @@ export async function handle(r: Request, env: Env, db = d1(env.DB)) {
           r.headers.get("idempotency-key") ?? "",
           async (subject, provider) => {
             requireThat(provider === env.LINE_CHANNEL_ID, "PERMISSION_DENIED");
-            await assertLineMember(context.g, subject, env.LINE_ACCESS_TOKEN);
+            await assertLineMember(
+              context.g,
+              subject,
+              env.LINE_ACCESS_TOKEN,
+              requestId,
+            );
           },
         ),
       );

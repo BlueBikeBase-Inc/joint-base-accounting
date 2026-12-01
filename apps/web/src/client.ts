@@ -43,6 +43,20 @@ export function createClient(workspace: () => string) {
       return (await response.blob()) as T;
     const data = await response.json();
     if (!response.ok) {
+      if (
+        path === "me" &&
+        typeof data.error?.requestId === "string" &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+          data.error.requestId,
+        )
+      )
+        console.info({
+          event: "group_launch",
+          reason: "group_home_failed",
+          httpStatus: response.status,
+          requestId: data.error.requestId,
+        });
+
       const e = new Error(
         errors[data.error?.code] ??
           "処理を完了できません。入力を保持して再試行してください。",

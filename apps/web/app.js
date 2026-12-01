@@ -1,7 +1,11 @@
 import { calendar } from "./src/calendar.js";
 import { manageAccount } from "./src/management.js";
 import { groupEntry, phases } from "./src/group-entry.js";
-import { initLIFF } from "./src/session.js";
+import {
+  beginGroupLaunch,
+  resolveGroupLaunch,
+  initLIFF,
+} from "./src/session.js";
 import { purchases } from "./src/purchases.js";
 import { evidence } from "./src/evidence.js";
 import {
@@ -667,9 +671,10 @@ async function refresh() {
   )
     page = "dashboard";
   const url = new URL(location.href);
-  if (url.searchParams.has("entry"))
-    sessionStorage.setItem("group-entry", url.searchParams.get("entry"));
-  if (!sessionStorage.getItem("group-entry") || url.searchParams.has("b")) {
+  const launch = resolveGroupLaunch(url.searchParams, sessionStorage);
+  if (launch !== "ready" || url.searchParams.has("b")) {
+    if (launch !== "ready")
+      console.info({ event: "group_launch", reason: launch });
     by("title").textContent = "グループから会計を開く";
     by("content").append(
       node(
@@ -737,6 +742,7 @@ async function refresh() {
 }
 async function start() {
   try {
+    beginGroupLaunch(new URL(location.href).searchParams, sessionStorage);
     await initLIFF();
     await refresh();
   } catch (e) {
@@ -766,4 +772,6 @@ async function start() {
     );
   }
 }
-start();
+start().catch((e) => {
+  by("message").textContent = e.message;
+});

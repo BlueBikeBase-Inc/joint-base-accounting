@@ -22,10 +22,13 @@ test("A09 ブラウザで招待・即時作成・参加・承認・会計切替�
     ctx.addCookies([{ name: "__Host-session", value, url: f.base }]);
   let errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
+  const entriesSent = [];
   await page.route(f.base + "/**", async (route) => {
     const req = route.request(),
       path = new URL(req.url()).pathname;
     if (path === "/config.json") return route.fulfill({ json: { liffId: "" } });
+    if (path === "/api/me")
+      entriesSent.push(await req.headerValue("x-group-entry"));
     if (path.startsWith("/api/")) {
       const r = await handle(
         new Request(req.url(), {
@@ -85,8 +88,19 @@ test("A09 ブラウザで招待・即時作成・参加・承認・会計切替�
     await heading("精算・終了").waitFor();
   };
   await session("aa");
+  // Model the two navigations performed by the external SDK. Neither primary
+  // navigation nor a secondary URL missing the entry may reuse a cached group.
+  await page.goto(f.base);
+  await heading("グループから会計を開く").waitFor();
+  await page.evaluate(() => sessionStorage.setItem("group-entry", "stale"));
+  await page.goto(f.base + "/?liff.state=opaque");
+  await heading("グループから会計を開く").waitFor();
+  await page.goto(f.base);
+  await heading("グループから会計を開く").waitFor();
+  assert.deepEqual(entriesSent, []);
   await page.goto(entry);
   await page.getByText("このグループにはまだ会計がありません。").waitFor();
+  assert.deepEqual(entriesSent, [f.entry]);
   await shot("group-empty");
   await click("新しい会計を作る");
   await page.getByLabel("会計名", { exact: true }).fill("イベント会計");
