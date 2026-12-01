@@ -1,0 +1,38 @@
+{
+  "name": "joint-base-jobs-staging",
+  "main": "apps/jobs/src/index.ts",
+  "compatibility_date": "2025-11-01",
+  "triggers": {
+    "crons": [
+      "*/5 * * * *"
+    ]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "joint-base-staging",
+      "database_id": "62cd15a3-f534-4970-8d8c-75fc055cd4c3"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "FILES",
+      "bucket_name": "joint-base-staging-evidence"
+    }
+  ],
+  "queues": {
+    "producers": [
+      {
+        "binding": "EVENTS",
+        "queue": "joint-base-events-staging"
+      }
+    ],
+    "consumers": [
+      {
+        "queue": "joint-base-events-staging",
+        "max_retries": 6,
+        "dead_letter_queue": "joint-base-dlq-staging"
+      }
+    ]
+  }
+}

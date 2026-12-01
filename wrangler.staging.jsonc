@@ -1,0 +1,26 @@
+{
+  "name": "joint-base-staging",
+  "main": "apps/api/src/index.ts",
+  "compatibility_date": "2025-11-01",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "joint-base-staging",
+      "database_id": "62cd15a3-f534-4970-8d8c-75fc055cd4c3",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "FILES",
+      "bucket_name": "joint-base-staging-evidence"
+    }
+  ],
+  "assets": {
+    "directory": "./dist/web",
+    "binding": "ASSETS",
+    "run_worker_first": [
+      "/api/*"
+    ]
+  }
+}

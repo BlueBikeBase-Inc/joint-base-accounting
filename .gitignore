@@ -4,3 +4,7 @@ dist/
 .tmp/
 .dev.vars*
 .env*
+
+# Local deployment data
+deployment.staging.json
+reviewed-bootstrap.sql
