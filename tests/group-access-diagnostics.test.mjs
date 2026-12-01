@@ -45,7 +45,7 @@ test("GET /meの拒否理由と外部HTTPステータスを安全な診断項目
     logs = [],
     original = globalThis.fetch;
   t.mock.method(console, "warn", (record) => logs.push(record));
-  async function denied(reason, entry = f.entry, status) {
+  async function denied(reason, entry = f.entry, status, details) {
     const n = logs.length;
     const r = await f.api("me", null, "aa", "", entry);
     assert.equal(r.status, 403);
@@ -56,6 +56,7 @@ test("GET /meの拒否理由と外部HTTPステータスを安全な診断項目
         reason,
         requestId: r.data.error.requestId,
         httpStatus: status,
+        ...details,
       },
     ]);
     assert.deepEqual(r.data.error.details, {});
@@ -82,9 +83,37 @@ test("GET /meの拒否理由と外部HTTPステータスを安全な診断項目
   globalThis.fetch = async () => {
     throw Error("private network details");
   };
-  await denied("line_network_error");
+  await denied("line_network_error", f.entry, undefined, {
+    phase: "fetch",
+    exceptionType: "Error",
+    causeCode: "unclassified",
+  });
+  globalThis.fetch = async () => {
+    throw new TypeError("private token and URL", {
+      cause: { code: "ECONNRESET", message: "private cause" },
+    });
+  };
+  await denied("line_network_error", f.entry, undefined, {
+    phase: "fetch",
+    exceptionType: "TypeError",
+    causeCode: "ECONNRESET",
+  });
+  globalThis.fetch = async () => {
+    throw new TypeError(
+      "Invalid redirect value, must be one of ... private details",
+    );
+  };
+  await denied("line_network_error", f.entry, undefined, {
+    phase: "fetch",
+    exceptionType: "TypeError",
+    causeCode: "unsupported_redirect_mode",
+  });
   globalThis.fetch = async () => new Response("{");
-  await denied("line_profile_invalid", f.entry, 200);
+  await denied("line_profile_invalid", f.entry, 200, {
+    phase: "response_body",
+    exceptionType: "SyntaxError",
+    causeCode: "unclassified",
+  });
   globalThis.fetch = async () => Response.json({ displayName: "private" });
   await denied("line_profile_invalid", f.entry, 200);
   globalThis.fetch = async () =>

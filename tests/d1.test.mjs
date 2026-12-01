@@ -9,15 +9,33 @@ test("Workers ローカル D1/R2: HTTP申請・予約・購入・再送・条件
   const bundle = await build({
     entryPoints: ["apps/api/src/index.ts"],
     bundle: true,
-    banner: {
-      js: "const fetch=async url=>Response.json({userId:new URL(url).pathname.split('/').at(-1)});",
-    },
     format: "esm",
     write: false,
   });
+  const outbound = [];
+  let redirectProfile = false;
   const mf = new Miniflare(
     convertV4MiniflareOptions({
       modules: true,
+      outboundService(request) {
+        const url = new URL(request.url);
+        outbound.push(url.href);
+        assert.equal(url.origin, "https://api.line.me");
+        assert.equal(request.method, "GET");
+        assert.equal(request.headers.get("authorization"), "Bearer mock");
+        if (url.pathname === "/v2/bot/group/group/summary")
+          return Response.json({
+            groupId: "group",
+            groupName: "検証用グループ",
+          });
+        assert.match(
+          url.pathname,
+          /^\/v2\/bot\/group\/group\/member\/(ann|bob)$/,
+        );
+        return redirectProfile
+          ? Response.redirect("https://redirect.invalid/private", 302)
+          : Response.json({ userId: url.pathname.split("/").at(-1) });
+      },
 
       bindings: {
         LINE_ACCESS_TOKEN: "mock",
@@ -166,6 +184,20 @@ test("Workers ローカル D1/R2: HTTP申請・予約・購入・再送・条件
     });
     return { status: r.status, data: await r.json() };
   };
+  const home = await send("me");
+  assert.equal(home.status, 200);
+  assert.equal(home.data.name, "検証用グループ");
+  assert.deepEqual(outbound, [
+    "https://api.line.me/v2/bot/group/group/member/ann",
+    "https://api.line.me/v2/bot/group/group/summary",
+  ]);
+  outbound.length = 0;
+  redirectProfile = true;
+  assert.equal((await send("me")).status, 403);
+  assert.deepEqual(outbound, [
+    "https://api.line.me/v2/bot/group/group/member/ann",
+  ]);
+  redirectProfile = false;
   const occurredAt = "2026-01-01T00:00:00Z";
   assert.equal(
     (

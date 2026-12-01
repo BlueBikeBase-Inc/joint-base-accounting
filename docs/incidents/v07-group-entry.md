@@ -30,3 +30,17 @@
 
 - [LIFFの起動・リダイレクト](https://developers.line.biz/en/docs/liff/opening-liff-app/) と [追加パラメータを読むタイミング](https://developers.line.biz/en/tips/2026/07/16/liff-url-additional-info/)
 - [グループメンバーのプロフィール取得](https://developers.line.biz/en/reference/messaging-api/#get-group-member-profile)、[ProviderとユーザーID](https://developers.line.biz/en/faq/)、[プロフィール取得の同意](https://developers.line.biz/ja/docs/messaging-api/user-consent/)
+
+## b2f9798で実機再現した送信前例外
+
+stagingのログ3件は、いずれも line_network_error で httpStatus がなかった。この組み合わせはレスポンス取得前のcatchに一致する。リポジトリのstaging設定の互換日付は2025-11-01で、fetch_redirect_errorフラグは設定されていない。
+
+同じ互換日付のworkerdで、同一のプロフィールURLと試験用Bearerヘッダーを使い、外部送信境界で到達数を計測した。redirect:errorでは「Invalid redirect value」で始まるTypeErrorが発生し、到達数は0だった。manualでは1回到達した。さらにb2f9798の実装をビルドして同じ境界で /api/me を呼び、元の403とステータスなしの警告を再現した。修正後は同じ試験で200になった。実グループのID・トークンは使っていない。
+
+BOTのreplyは固定URLへのPOST、Bearer認証とJSON本文で、redirectを指定していない。プロフィール取得は動的なグループID・ユーザーIDを各パス要素としてエンコードした固定ホストへのGETで、同じBearer形式を使う。上記の比較ではURL・メソッド・ヘッダーを変えずに失敗を分離できた。[Cloudflareの公式仕様](https://developers.cloudflare.com/changelog/post/2026-11-28-fetch-redirect-error/)ではerrorモードは2026-12-22以降の互換日付で既定有効、それ以前は明示フラグが必要。
+
+プロフィールとグループ名の取得にはmanualを指定し、既存のHTTP成功判定を維持した。302のプロフィール応答は403になり、元URLへの1回だけが記録される。リダイレクト先へのアクセスはない。グループ名の取得失敗時には従来どおり汎用名を表示する。以前のD1結合試験はWorkerのfetch関数自体を置換しており、ランタイムのRequest検証を通っていなかった。現在はworkerdのfetchを使用し、送信先の応答だけを試験用に置換している。
+
+今後の例外には phase（fetch または response_body）、exceptionType、causeCode が付く。causeCodeは既知のリダイレクト設定エラーと許可リストにあるネットワーク原因コードを記録し、それ以外はunclassifiedとする。例外メッセージ・stack・causeオブジェクト・URL・ヘッダーは出力しない。LINEのHTTP応答を受け取った場合は従来どおりhttpStatusで判断できる。
+
+修正版が実環境でgroup_home_verifiedになることは未確認。反映後にHTTPステータス付きの拒否へ変わった場合は、送信前障害を通過して得られた別の判定として調査する。DB・Secret・互換日付・フラグの変更は不要。

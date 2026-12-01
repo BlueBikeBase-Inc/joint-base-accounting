@@ -15,7 +15,7 @@ export async function groupHome(db: Store, c: VerifiedGroup, token: string) {
   );
   const summary = await fetch(
     "https://api.line.me/v2/bot/group/" + encodeURIComponent(c.g) + "/summary",
-    { headers: { authorization: "Bearer " + token }, redirect: "error" },
+    { headers: { authorization: "Bearer " + token }, redirect: "manual" },
   )
     .then(async (r) =>
       r.ok

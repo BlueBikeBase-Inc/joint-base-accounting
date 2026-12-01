@@ -58,8 +58,56 @@ type Denial =
   | "line_profile_invalid"
   | "line_user_mismatch";
 
-function deny(reason: Denial, requestId?: string, httpStatus?: number): never {
-  console.warn({ event: "group_access", reason, requestId, httpStatus });
+function exceptionDetails(error: unknown, phase: "fetch" | "response_body") {
+  // Workers may put request URLs or header values in exception messages and causes.
+  const exceptionType =
+    error instanceof TypeError
+      ? "TypeError"
+      : error instanceof SyntaxError
+        ? "SyntaxError"
+        : error instanceof Error && error.name === "AbortError"
+          ? "AbortError"
+          : error instanceof Error
+            ? "Error"
+            : "Unknown";
+  let causeCode = "unclassified";
+  if (
+    error instanceof TypeError &&
+    error.message.startsWith("Invalid redirect value, must be one of")
+  ) {
+    causeCode = "unsupported_redirect_mode";
+  } else if (error instanceof Error) {
+    const cause = error.cause;
+    if (
+      cause &&
+      typeof cause === "object" &&
+      "code" in cause &&
+      typeof cause.code === "string" &&
+      [
+        "ETIMEDOUT",
+        "ECONNRESET",
+        "ENOTFOUND",
+        "EAI_AGAIN",
+        "ECONNREFUSED",
+      ].includes(cause.code)
+    )
+      causeCode = cause.code;
+  }
+  return { phase, exceptionType, causeCode };
+}
+function deny(
+  reason: Denial,
+  requestId?: string,
+  httpStatus?: number,
+  details?: ReturnType<typeof exceptionDetails>,
+): never {
+  console.warn({
+    event: "group_access",
+    reason,
+    requestId,
+    httpStatus,
+    ...details,
+  });
   throw new Problem("PERMISSION_DENIED");
 }
 
@@ -124,10 +172,15 @@ export async function assertLineMember(
   try {
     response = await fetch(endpoint, {
       headers: { authorization: "Bearer " + token },
-      redirect: "error",
+      redirect: "manual",
     });
-  } catch {
-    deny("line_network_error", requestId);
+  } catch (error) {
+    deny(
+      "line_network_error",
+      requestId,
+      undefined,
+      exceptionDetails(error, "fetch"),
+    );
   }
   if (!response.ok) deny("line_http_error", requestId, response.status);
   let profile: unknown;
@@ -140,6 +193,7 @@ export async function assertLineMember(
         : "line_network_error",
       requestId,
       response.status,
+      exceptionDetails(error, "response_body"),
     );
   }
   if (
