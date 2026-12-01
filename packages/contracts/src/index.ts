@@ -101,6 +101,7 @@ export function errorMapping(error: unknown) {
   return { code, status: statuses[code] };
 }
 export const topics: Record<string, Screen> = {
+  "workspace.created": "dashboard",
   "transfer.submitted": "transfers",
   "transfer.rejected": "transfers",
   "transfer.approved": "transfers",

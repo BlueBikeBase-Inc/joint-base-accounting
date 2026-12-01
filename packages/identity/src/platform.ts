@@ -85,23 +85,7 @@ export async function platform(
         at,
       ),
     );
-    for (const [name, kind] of [
-      ["現金", "FUND"],
-      ["銀行預金", "FUND"],
-      ["売上", "INCOME"],
-      ["経費", "EXPENSE"],
-      ["未払金", "PAYABLE"],
-      ["元入金", "EQUITY"],
-    ])
-      plan.push(
-        stmt(
-          "INSERT INTO accounts VALUES(?,?,?,?,1)",
-          id,
-          crypto.randomUUID(),
-          name,
-          kind,
-        ),
-      );
+    plan.push(...initialAccounts(id));
   } else {
     requireThat(
       /^platform\/workspaces\/[^/]+\/status$/.test(route) &&
@@ -144,4 +128,26 @@ export async function platform(
     throw e;
   }
   return { id, version };
+}
+
+export function initialAccounts(id: string) {
+  const plan = [];
+  for (const [name, kind] of [
+    ["現金", "FUND"],
+    ["銀行預金", "FUND"],
+    ["売上", "INCOME"],
+    ["経費", "EXPENSE"],
+    ["未払金", "PAYABLE"],
+    ["元入金", "EQUITY"],
+  ])
+    plan.push(
+      stmt(
+        "INSERT INTO accounts VALUES(?,?,?,?,1)",
+        id,
+        crypto.randomUUID(),
+        name,
+        kind,
+      ),
+    );
+  return plan;
 }

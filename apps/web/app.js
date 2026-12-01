@@ -1,3 +1,4 @@
+import { groupEntry, viewer } from "./src/group-entry.js";
 import { initLIFF } from "./src/session.js";
 import { purchases } from "./src/purchases.js";
 import { evidence } from "./src/evidence.js";
@@ -288,6 +289,7 @@ async function render(root, view, workspace) {
   } else if (view === "line-groups") {
     await linkPanel(root, api, membership, () => show(view));
     const topics = [
+      "workspace.created",
       "transfer.submitted",
       "transfer.approved",
       "transfer.rejected",
@@ -364,6 +366,12 @@ async function render(root, view, workspace) {
             map.set(k, i);
           }
         }
+        const publishLabel = node("label", "参加案内・会計選択で会計名を公開");
+        const nameVisible = node("input");
+        nameVisible.type = "checkbox";
+        nameVisible.checked = !!row.publishName;
+        publishLabel.prepend(nameVisible);
+        f.append(publishLabel);
         const selected = (m) =>
           [...m].filter(([, i]) => i.checked).map(([k]) => k);
         const submit = node("button", "公開・通知設定を確認");
@@ -381,6 +389,7 @@ async function render(root, view, workspace) {
             if (
               !(await confirmAction("公開・通知設定", [
                 "グループ全員に公開：" + (scopes.map(jp).join("、") || "なし"),
+                "会計名：" + (nameVisible.checked ? "公開" : "非公開"),
                 "通知：" + (topics.map(jp).join("、") || "なし"),
               ])) ||
               !f.isConnected
@@ -388,7 +397,12 @@ async function render(root, view, workspace) {
               return;
             await api(
               view + "/" + row.id + "/group-policy",
-              { expectedVersion: row.version, scopes, topics },
+              {
+                expectedVersion: row.version,
+                scopes,
+                topics,
+                publishName: nameVisible.checked,
+              },
               requestKey,
             );
             if (f.isConnected) await show(view);
@@ -416,6 +430,13 @@ async function render(root, view, workspace) {
       allRows("members"),
       allRows("accounts"),
     ]);
+    if (!value)
+      root.append(
+        node(
+          "p",
+          "初期設定が未完了です。会員を承認し、申請ルールと開始仕訳の登録者を設定してください。実際の開始残高は証憑を添えて開始仕訳で登録します。",
+        ),
+      );
     const rules = node("details");
     rules.open = true;
     rules.append(node("summary", "購入申請ルール"));
@@ -423,7 +444,15 @@ async function render(root, view, workspace) {
     policyForm(rules, value, members, accounts, form, api);
     await transferRules(root, { form, api, members, accounts });
   } else if (view === "members") {
-    codeButton(root, api, "INVITE", workspace);
+    const bound = (await api("line-groups")).some((g) => !g.ended_at);
+    if (bound)
+      root.append(
+        node(
+          "p",
+          "参加者にはLINEグループの会計メニューから、この会計への参加を申請してもらってください。",
+        ),
+      );
+    else codeButton(root, api, "INVITE", workspace);
     for (const m of await api("members")) {
       const c = node("article");
       c.append(node("p", m.label + "　" + jp(m.role) + "　" + jp(m.status)));
@@ -686,6 +715,20 @@ async function refresh() {
   if (ticket !== refreshing) return;
   me = response;
   const locationURL = new URL(location.href);
+  if (locationURL.searchParams.has("entry")) {
+    by("title").textContent = "グループの会計案内";
+    by("workspace").hidden = true;
+    by("platform").hidden = true;
+    const section = node("section");
+    by("content").replaceChildren(section);
+    await groupEntry(section, api, locationURL, (w, view) => {
+      workspace = w;
+      page = view;
+      history.replaceState({ workspace: w, view }, "", "?screen=" + view);
+      return refresh();
+    });
+    return;
+  }
   const target = locationURL.searchParams.get("screen"),
     binding = locationURL.searchParams.get("b");
   if (target || binding) {
@@ -771,14 +814,30 @@ async function refresh() {
     by("title").textContent = "拠点参加";
     if (membership)
       by("content").append(node("p", "会員状態　" + jp(membership.status)));
-    joinForm(by("content"));
+    if (!membership) {
+      by("content").append(
+        node(
+          "p",
+          "LINEグループで会計メニューを開き、参加する会計を選んでください。",
+        ),
+      );
+      const legacy = node("details");
+      legacy.append(node("summary", "未連携拠点の個別招待を利用"));
+      joinForm(legacy);
+      by("content").append(legacy);
+    } else
+      by("content").append(node("p", "オーナーに申請状況をご確認ください。"));
     return;
   }
   if (membership.role === "VIEWER") {
     by("title").textContent = "閲覧会員";
-    by("content").append(
-      node("p", "この拠点で閲覧できる項目はまだ設定されていません。"),
+    const section = node("section");
+    by("content").append(section);
+    await viewer(
+      section,
+      createClient(() => membership.w),
     );
+    if (ticket !== refreshing) return;
     const invite = button("別の拠点の招待を利用", () => {
       invite.remove();
       joinForm(by("content"));

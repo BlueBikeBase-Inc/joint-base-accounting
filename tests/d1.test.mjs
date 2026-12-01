@@ -34,11 +34,13 @@ test("Workers ローカル D1/R2: HTTP申請・予約・購入・再送・条件
     "0002_line_portal.sql",
     "0003_transfers.sql",
     "0004_workspaces.sql",
+    "0005_group_entry.sql",
   ]
     .map((f) => readFileSync("migrations/" + f, "utf8"))
     .join("\n")
     .trim()
-    .split(/;\s*(?=CREATE )/);
+    .replace(/^--.*$/gm, "")
+    .split(/;[ \t]*\n(?=(?:\s*\n)*(?:CREATE |DROP |INSERT ))/);
   await db.batch(schema.map((s) => db.prepare(s)));
   const payload = JSON.stringify({
     destination: "mock-bot",

@@ -59,6 +59,16 @@ export async function login(
       channel,
       c.sub,
     ),
+    ...(typeof c.name === "string" && c.name.trim()
+      ? [
+          stmt(
+            "INSERT INTO member_profiles SELECT id,? FROM users WHERE provider=? AND subject=? ON CONFLICT(user) DO UPDATE SET name=excluded.name",
+            c.name.trim().slice(0, 100),
+            channel,
+            c.sub,
+          ),
+        ]
+      : []),
     stmt(
       "INSERT INTO sessions SELECT ?,id,unixepoch()+28800,NULL FROM users WHERE provider=? AND subject=?",
       await digest(secret),
@@ -129,6 +139,11 @@ export async function join(
   await db.commit([
     session,
     guard(
+      "NOT EXISTS(SELECT 1 FROM line_group_bindings WHERE w=? AND ended_at IS NULL)",
+      [w],
+      "PERMISSION_DENIED",
+    ),
+    guard(
       "EXISTS(SELECT 1 FROM workspace_directory WHERE id=? AND enabled=1)",
       [w],
       "PERMISSION_DENIED",
@@ -185,3 +200,11 @@ export async function join(
 export { webhook, verifySignature } from "./webhook.ts";
 export const operatingRole = "role IN ('OWNER','OPERATOR')";
 export { platform, isAdmin } from "./platform.ts";
+
+export { initialAccounts } from "./platform.ts";
+export function viewerGate(a: Actor) {
+  return {
+    sql: "EXISTS(" + active + " AND role='VIEWER')",
+    args: [a.workspace, a.member, a.session],
+  };
+}

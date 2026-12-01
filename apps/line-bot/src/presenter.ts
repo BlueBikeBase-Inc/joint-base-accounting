@@ -75,6 +75,7 @@ export function present(
   rows: QueryResult | null,
   help: boolean,
   linkFor: (s: Screen) => string,
+  binding?: string,
 ) {
   const lines = kind && rows ? rows.slice(0, 8).map(formats[kind]) : [];
   if (kind === "balance" && rows?.length)
@@ -93,7 +94,13 @@ export function present(
               type: "button",
               height: "sm",
               style: "secondary",
-              action: { type: "message", label: v.label, text },
+              action: binding
+                ? {
+                    type: "postback",
+                    label: v.label,
+                    data: "select:" + binding + ":" + text,
+                  }
+                : { type: "message", label: v.label, text },
             })),
         ),
         { type: "text", text: "操作する", weight: "bold" },

@@ -1,4 +1,5 @@
 import {
+  onboarding,
   issueCode,
   linkAction,
   refreshName,
@@ -16,6 +17,7 @@ import {
   type Database,
 } from "../../../packages/infrastructure/src/index.ts";
 import {
+  viewerGate,
   actor,
   login,
   platform,
@@ -136,6 +138,16 @@ async function query(
   url: URL,
   correlationId: string,
 ) {
+  if (["viewer/balance", "viewer/monthly", "viewer/recent"].includes(path)) {
+    return json(
+      await summary(
+        db,
+        { ...a, gate: viewerGate(a), correlationId },
+        path.slice(7) as "balance" | "monthly" | "recent",
+        jstMonth(),
+      ),
+    );
+  }
   const owner = [
     "line-groups",
     "access-codes",
@@ -225,7 +237,7 @@ async function query(
     advances:
       "SELECT d.w,d.e,d.member,d.amount,d.fund,EXISTS(SELECT 1 FROM json_each(p.policy,'$.advance.settlers') WHERE value=?) canSettle FROM advances d JOIN entries e ON e.w=d.w AND e.id=d.e JOIN purchases p ON p.w=e.w AND p.id=e.ref WHERE d.settled IS NULL AND d.w=?",
     members:
-      "SELECT w,id,role,status,version,'会員 · '||substr(id,1,8) label FROM members WHERE w=?",
+      "SELECT w,id,role,status,version,coalesce((SELECT name FROM member_profiles WHERE user=members.user),'会員 · '||substr(id,1,8)) label FROM members WHERE w=?",
     purchases: purchaseSelect,
     transactions: txSelect,
     "audit-logs": "SELECT * FROM audit WHERE w=?",
@@ -234,7 +246,7 @@ async function query(
     return json(
       await db.all(
         stmt(
-          "SELECT b.id,b.g,(SELECT name FROM group_names WHERE binding=b.id) name,b.version,b.approved_by,b.approved_at,b.ended_at,b.ended_by,p.scopes,p.topics,EXISTS(SELECT 1 FROM line_group_departures d WHERE d.g=b.g AND d.last_leave>=b.approved_at) departed FROM line_group_bindings b JOIN line_group_policies p ON p.binding=b.id WHERE b.w=? AND " +
+          "SELECT b.id,b.g,coalesce((SELECT visible FROM onboarding_names WHERE binding=b.id),0) publishName,(SELECT name FROM group_names WHERE binding=b.id) name,b.version,b.approved_by,b.approved_at,b.ended_at,b.ended_by,p.scopes,p.topics,EXISTS(SELECT 1 FROM line_group_departures d WHERE d.g=b.g AND d.last_leave>=b.approved_at) departed FROM line_group_bindings b JOIN line_group_policies p ON p.binding=b.id WHERE b.w=? AND " +
             gate.sql +
             " ORDER BY b.approved_at DESC",
           a.workspace,
@@ -426,6 +438,16 @@ export async function handle(r: Request, env: Env, db = d1(env.DB)) {
       });
     }
     const u = await user(db, r);
+    if (path.startsWith("/api/onboard/") && (post || r.method === "GET"))
+      return json(
+        await onboarding(
+          db,
+          u,
+          path.slice(13),
+          post ? await body(r) : null,
+          env.LINE_ACCESS_TOKEN,
+        ),
+      );
     if (path.startsWith("/api/platform/") && (post || r.method === "GET"))
       return json(
         await platform(

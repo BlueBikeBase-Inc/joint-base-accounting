@@ -191,7 +191,11 @@ export async function linkAction(
   return { id };
 }
 
-async function liveGroup(group: string, token: string, send: typeof fetch) {
+export async function liveGroup(
+  group: string,
+  token: string,
+  send: typeof fetch,
+) {
   const base = "https://api.line.me/v2/bot/group/" + encodeURIComponent(group),
     options = { headers: { authorization: "Bearer " + token } };
   const result = await send(base + "/summary", options);

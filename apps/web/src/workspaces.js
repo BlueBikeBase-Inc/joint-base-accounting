@@ -21,6 +21,66 @@ export async function platformPage(root, api, form) {
     ],
     (b, key) => api("platform/workspaces", b, key),
   );
+  const limits = await api("onboard/limits");
+  const box = node("details");
+  box.append(node("summary", "グループ導入の利用枠"));
+  root.append(box);
+  const fields = [
+    ["workspaces", "拠点数の上限"],
+    ["per_group", "グループごとの会計上限（最大10）"],
+    ["groups", "グループ数の上限"],
+    ["members", "拠点ごとの会員上限"],
+  ];
+  const limitsForm = form(
+    box,
+    "導入枠を変更",
+    [
+      ...fields.map(([key, label]) => [key, label, "number"]),
+      [
+        "representatives",
+        "作成申請の許可対象",
+        "",
+        [
+          ["0", "運営者のみ"],
+          ["1", "個別許可した代表者を含む"],
+        ],
+      ],
+    ],
+    (b) =>
+      api("onboard/limits", {
+        ...b,
+        version: limits.version,
+        representatives: b.representatives === "1",
+      }),
+  );
+  for (const [k] of fields) {
+    limitsForm.elements[k].min = 0;
+    limitsForm.elements[k].value = limits[k];
+  }
+  limitsForm.elements.per_group.max = 10;
+  limitsForm.elements.representatives.value = String(limits.representatives);
+  for (const r of await api("onboard/requests")) {
+    const identity = node("details");
+    identity.append(
+      node("summary", "申請者の本人照合"),
+      node("code", r.applicantId),
+    );
+    root.append(identity);
+    form(root, r.name + " の作成を許可", [], () =>
+      api("onboard/approve", { id: r.id }),
+    );
+    root.append(
+      node(
+        "p",
+        [
+          r.groupName,
+          r.applicant ?? "LINE確認済みの申請者",
+          r.purpose,
+          modeLabel(r.mode),
+        ].join(" ・ "),
+      ),
+    );
+  }
   for (const ws of await api("platform/workspaces")) {
     const card = node("article");
     card.append(

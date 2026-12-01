@@ -59,7 +59,7 @@ export async function deliver(
 ) {
   // Recipients must be provisioned from a verified notification identity with explicit opt-in.
   const selection =
-    "SELECT d.recipient,d.retry_key FROM deliveries d JOIN outbox o ON o.id=d.event JOIN notification_links n ON n.w=o.w AND n.destination=d.recipient JOIN members m ON m.w=n.w AND m.id=n.member WHERE EXISTS(SELECT 1 FROM workspace_directory wd WHERE wd.id=o.w AND wd.enabled=1) AND NOT EXISTS(SELECT 1 FROM held_deliveries h WHERE h.event=d.event) AND d.event=? AND d.status='PENDING' AND m.status='ACTIVE' AND n.enabled=1";
+    "SELECT d.recipient,d.retry_key FROM deliveries d JOIN outbox o ON o.id=d.event JOIN notification_links n ON n.w=o.w AND n.destination=d.recipient JOIN members m ON m.w=n.w AND m.id=n.member WHERE EXISTS(SELECT 1 FROM workspace_directory wd WHERE wd.id=o.w AND wd.enabled=1) AND NOT EXISTS(SELECT 1 FROM held_deliveries h WHERE h.event=d.event) AND (json_extract(o.event,'$.eventType')!='member.joined' OR m.role='OWNER') AND d.event=? AND d.status='PENDING' AND m.status='ACTIVE' AND n.enabled=1";
   const recipients = await db.all<{ recipient: string }>(
     stmt(selection, eventId),
   );

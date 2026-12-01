@@ -1,0 +1,9 @@
+digraph Accounting {
+ graph [rankdir=TB,bgcolor="white",pad=0.35,nodesep=0.35,ranksep=0.5,fontname="sans-serif",label="共同拠点会計 v0.6   |   システム構成と実行境界",labelloc=t,fontsize=21];
+ node [shape=box,style="rounded,filled",color="#526876",fillcolor="#eff5f6",fontname="sans-serif",margin="0.17,0.12"];
+ edge [color="#536875",fontname="sans-serif",fontsize=10];
+ line [label="LINE グループ"]; web [label="MINI App / PC Web"]; provider [label="LINE Login"]; bot [label="BOT Adapter\n署名・再送・Registry"]; api [label="Web API Adapter\nセッション・Origin"]; web -> api; api -> provider [label="IDトークン検証"]; line -> bot [label="署名付きWebhook"];
+ subgraph cluster_worker {label="API Worker   /   Modular Monolith";color="#87aaac"; bot;api; portal [label="Portal\nグループ証明・会計選択"]; group [label="Group Admin + Identity\n作成許可・参加・拠点認可"]; query [label="Query Service\n閲覧範囲を再検証"]; commands [label="Workflows + Domain\n会計・申請・資金・証憑"];bot -> portal; portal -> query;api -> group; api -> query; api -> commands;}
+ store [label="Store Port → D1 Adapter\n共有DB・拠点単位認可"]; r2 [label="R2\n証憑オブジェクト"]; d1 [label="D1\n業務行・監査・Outbox",shape=cylinder,fillcolor="#ddede5"];group -> store;query -> store;commands -> store;commands -> r2;store -> d1;
+ cron [label="Jobs Worker / Cron"];queue [label="Cloudflare Queues"];consumer [label="Jobs Worker / Consumer\n宛先・状態を再検証"];push [label="LINE Push"]; d1 -> cron [label="未送信イベント"];cron -> queue;queue -> consumer;consumer -> d1 [label="配信状態"];consumer -> push;
+}

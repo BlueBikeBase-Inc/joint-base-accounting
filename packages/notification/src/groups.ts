@@ -12,7 +12,7 @@ export async function groupNotifications(
   send = fetch,
 ) {
   const select =
-    "SELECT d.retry_key,b.g,b.id,json_extract(o.event,'$.eventType') topic FROM line_group_deliveries d JOIN outbox o ON o.id=d.event JOIN line_group_bindings b ON b.id=d.binding AND b.w=o.w JOIN line_group_policies p ON p.binding=b.id WHERE EXISTS(SELECT 1 FROM workspace_directory wd WHERE wd.id=o.w AND wd.enabled=1) AND d.event=? AND d.status='PENDING' AND b.ended_at IS NULL AND NOT EXISTS(SELECT 1 FROM line_group_departures x WHERE x.g=b.g AND x.last_leave>=b.approved_at) AND EXISTS(SELECT 1 FROM json_each(p.topics) WHERE value=json_extract(o.event,'$.eventType'))";
+    "SELECT d.retry_key,b.g,b.id,(SELECT entry FROM group_entries WHERE g=b.g) entry,(SELECT account_name FROM active_group_accounts_view WHERE id=b.id AND visible=1) name,json_extract(o.event,'$.eventType') topic FROM line_group_deliveries d JOIN outbox o ON o.id=d.event JOIN line_group_bindings b ON b.id=d.binding AND b.w=o.w JOIN line_group_policies p ON p.binding=b.id WHERE EXISTS(SELECT 1 FROM workspace_directory wd WHERE wd.id=o.w AND wd.enabled=1) AND d.event=? AND d.status='PENDING' AND b.ended_at IS NULL AND NOT EXISTS(SELECT 1 FROM line_group_departures x WHERE x.g=b.g AND x.last_leave>=b.approved_at) AND EXISTS(SELECT 1 FROM json_each(p.topics) WHERE value=json_extract(o.event,'$.eventType'))";
   const candidates = await db.all<{ id: string }>(stmt(select, event));
   for (const c of candidates) {
     const row = await db.one<{
@@ -20,10 +20,23 @@ export async function groupNotifications(
       g: string;
       id: string;
       topic: string;
+      entry: string;
+      name: string | null;
     }>(stmt(select + " AND b.id=?", event, c.id));
     if (!row || !Object.hasOwn(topics, row.topic)) continue;
-    const link = deepLink(base, topics[row.topic], row.id, event);
+    let link = deepLink(base, topics[row.topic], row.id, event);
+    if (row.topic === "workspace.created") {
+      const url = new URL(link);
+      url.search = "";
+      url.searchParams.set("entry", row.entry);
+      url.searchParams.set("account", row.id);
+      url.searchParams.set("action", "join");
+      link = url.href;
+    }
     const title: Record<string, string> = {
+      "workspace.created":
+        (row.name ? row.name + "の" : "新しい") +
+        "会計が作成されました。こちらから参加申請できます。",
       "transfer.submitted": "資金移動の申請",
       "transfer.rejected": "資金移動の否決",
       "transfer.approved": "資金移動の承認",
@@ -60,7 +73,14 @@ export async function groupNotifications(
             },
             {
               type: "button",
-              action: { type: "uri", label: "更新を確認", uri: link },
+              action: {
+                type: "uri",
+                label:
+                  row.topic === "workspace.created"
+                    ? "参加を申請"
+                    : "更新を確認",
+                uri: link,
+              },
             },
           ],
         },

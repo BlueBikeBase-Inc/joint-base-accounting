@@ -408,3 +408,9 @@ h2 {
 [hidden] {
   display: none !important;
 }
+
+#content code {
+  display: block;
+  overflow-wrap: anywhere;
+  user-select: all;
+}

@@ -13,6 +13,7 @@ export interface PortalIdentity {
   subject: string;
   event: string;
   timestamp: number;
+  binding?: string;
 }
 export function portal(
   db: Store,
@@ -23,11 +24,15 @@ export function portal(
   const identitySQL =
     " FROM line_group_bindings b JOIN members m ON m.w=b.w JOIN users u ON u.id=m.user JOIN line_group_policies p ON p.binding=b.id WHERE EXISTS(SELECT 1 FROM workspace_directory wd WHERE wd.id=b.w AND wd.enabled=1) AND b.g=? AND b.ended_at IS NULL AND NOT EXISTS(SELECT 1 FROM line_group_departures d WHERE d.g=b.g AND d.last_leave>=b.approved_at) AND b.approved_at<=? AND u.provider=? AND u.subject=? AND m.status='ACTIVE' AND m." +
     operatingRole;
+  const scope =
+    " AND ((? IS NULL AND (SELECT count(*) FROM active_group_accounts_view v WHERE v.g=b.g)=1) OR b.id=?)";
   const params = (s: PortalIdentity) => [
     s.group,
     s.timestamp,
     channel,
     s.subject,
+    s.binding ?? null,
+    s.binding ?? null,
   ];
   return {
     async claim(id: string, g: string, user: string, correlation: string) {
@@ -74,6 +79,86 @@ export function portal(
           id,
         ),
       ]);
+    },
+    async entry(group: string, time: number, join = false) {
+      if (Math.abs(Date.now() - time) > 600000) return null;
+      const marker = crypto.randomUUID();
+      await db.commit([
+        stmt(
+          "INSERT INTO group_entries(g,entry,since) SELECT ?,?,? WHERE NOT EXISTS(SELECT 1 FROM line_group_departures WHERE g=? AND last_leave>=?) ON CONFLICT(g) DO NOTHING",
+          group,
+          marker,
+          time,
+          group,
+          time,
+        ),
+        ...(join
+          ? [
+              stmt(
+                "UPDATE group_entries SET entry=CASE WHEN EXISTS(SELECT 1 FROM line_group_departures d WHERE d.g=group_entries.g AND d.last_leave>=since) THEN ? ELSE entry END,since=?,greeted=1 WHERE g=? AND (greeted=0 OR EXISTS(SELECT 1 FROM line_group_departures WHERE g=? AND last_leave>=since)) AND NOT EXISTS(SELECT 1 FROM line_group_departures WHERE g=? AND last_leave>=?)",
+                marker,
+                time,
+                group,
+                group,
+                group,
+                time,
+              ),
+              stmt(
+                "INSERT INTO group_greetings SELECT ?,g FROM group_entries WHERE g=? AND changes()=1",
+                marker,
+                group,
+              ),
+            ]
+          : []),
+      ]);
+      return db.one<{ entry: string }>(
+        stmt(
+          "SELECT entry FROM group_entries e WHERE g=? AND NOT EXISTS(SELECT 1 FROM line_group_departures d WHERE d.g=e.g AND d.last_leave>=e.since)" +
+            (join
+              ? " AND EXISTS(SELECT 1 FROM group_greetings WHERE receipt=? AND g=e.g)"
+              : ""),
+          group,
+          ...(join ? [marker] : []),
+        ),
+      );
+    },
+    async choices(group: string) {
+      return db.all<{ id: string; name: string | null }>(
+        stmt(
+          "SELECT id,CASE WHEN visible=1 THEN account_name END name FROM active_group_accounts_view WHERE g=? ORDER BY approved_at,id",
+          group,
+        ),
+      );
+    },
+    async prove(s: PortalIdentity, code: string) {
+      if (
+        !channel ||
+        aligned !== channel ||
+        Math.abs(Date.now() - s.timestamp) > 600000
+      )
+        return false;
+      const event = s.event;
+      await db.commit([
+        stmt(
+          "UPDATE group_challenges SET verified=? WHERE hash=? AND verified IS NULL AND used IS NULL AND issued*1000<=? AND expires>unixepoch() AND g=? AND user IN(SELECT id FROM users WHERE provider=? AND subject=?) AND NOT EXISTS(SELECT 1 FROM line_group_departures d WHERE d.g=group_challenges.g AND d.last_leave>=issued*1000)",
+          s.timestamp,
+          await digest(code),
+          s.timestamp,
+          s.group,
+          channel,
+          s.subject,
+        ),
+        stmt(
+          "UPDATE line_webhook_events SET outcome='VERIFIED' WHERE id=? AND changes()=1",
+          event,
+        ),
+      ]);
+      return !!(await db.one(
+        stmt(
+          "SELECT 1 FROM line_webhook_events WHERE id=? AND outcome='VERIFIED'",
+          event,
+        ),
+      ));
     },
     async unbound(group: string) {
       return !!(await db.one(
@@ -122,7 +207,7 @@ export function portal(
       if (!channel || aligned !== channel) return null;
       return db.one<{ binding: string; workspace: string; member: string }>(
         stmt(
-          "SELECT b.id binding,b.w workspace,m.id member" + identitySQL,
+          "SELECT b.id binding,b.w workspace,m.id member" + identitySQL + scope,
           ...params(s),
         ),
       );
@@ -134,7 +219,7 @@ export function portal(
     ) {
       const actor = await this.resolve(s);
       if (!actor) return null;
-      const where = identitySQL + " AND b.id=? AND m.id=?";
+      const where = identitySQL + scope + " AND b.id=? AND m.id=?";
       const args = [...params(s), actor.binding, actor.member];
       const gate = { sql: "EXISTS(SELECT 1" + where + ")", args };
       const c: RequestContext = { ...actor, correlationId, gate };

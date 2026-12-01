@@ -54,6 +54,17 @@ export function groupCommand(
         id,
       ),
     );
+  if (op === "group-policy" && b.publishName !== undefined) {
+    requireThat(typeof b.publishName === "boolean");
+    plan.push(
+      stmt(
+        "INSERT INTO onboarding_names VALUES(?,?) ON CONFLICT(binding) DO UPDATE SET visible=excluded.visible",
+        id,
+        Number(b.publishName),
+      ),
+    );
+  }
   return { plan, version: v + 1 };
 }
 export { issueCode, linkAction, refreshName } from "./codes.ts";
+export { onboarding } from "./onboarding.ts";

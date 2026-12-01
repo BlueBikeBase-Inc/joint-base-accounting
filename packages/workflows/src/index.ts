@@ -124,7 +124,9 @@ export async function execute(
       version = change.version;
       event = "group." + op;
       detail =
-        op === "group-policy" ? { scopes: b.scopes, topics: b.topics } : {};
+        op === "group-policy"
+          ? { scopes: b.scopes, topics: b.topics, publishName: b.publishName }
+          : {};
     } else if (op === "configure") {
       plan.push(...purchases.configure(a, b.policy, b.expectedVersion));
       version = (b.policy as { version: number }).version;

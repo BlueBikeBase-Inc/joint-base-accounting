@@ -70,3 +70,5 @@ GET /api/reports/monthly の name は科目名。summary/monthly は集計対象
 旧GET /line-group-candidates と旧POST /line-groups は404。署名済みWebhookは完全一致する「会計連携 」と32桁の小文字16進コードだけを受付し、会計変更を行わない。発行・受付・確定・取消はcode.*、連携解除はgroup.unbindとして監査する。停止中は通常の会計・証憑・CSV・BOTを遮断する。管理者は運営APIから状態を確認できる。
 
 GET /history/calendar の各日行に sales、income、expense、net を追加。売上は収入登録時の監査区分が「売上」の元仕訳とその逆仕訳の収益寄与額。既存データで区分を特定できない収益は収益合計に含め、売上の内訳には推定加算しない。全行が確定仕訳単位で、日・種別・勘定の既存フィルタが適用される。
+
+[v0.6 のグループ導入・利用枠・閲覧専用APIとDB契約](review-v0.6/contracts.md)

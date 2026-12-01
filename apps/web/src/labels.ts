@@ -12,6 +12,7 @@ export const labels: Record<string, string> = {
   APPROVED: "承認済み",
   EXECUTED: "記帳済み",
   CANCELLED: "取消済み",
+  "workspace.created": "会計作成と参加案内",
   "transfer.submitted": "資金移動の申請",
   "transfer.rejected": "資金移動の否決",
   "transfer.approved": "資金移動の承認",
