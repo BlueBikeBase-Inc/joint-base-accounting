@@ -1,6 +1,6 @@
 import { stmt, guard, type Actor } from "../../contracts/src/index.ts";
 export const available =
-  "coalesce((SELECT balance FROM balances WHERE w=? AND account=?),0)-coalesce((SELECT sum(amount) FROM reservations WHERE w=? AND account=? AND status='ACTIVE'),0)-coalesce((SELECT sum(amount) FROM advances WHERE w=? AND fund=? AND settled IS NULL),0)";
+  "coalesce((SELECT balance FROM balances WHERE w=? AND account=?),0)-coalesce((SELECT sum(amount) FROM fund_reservations WHERE w=? AND account=?),0)-coalesce((SELECT sum(amount) FROM advances WHERE w=? AND fund=? AND settled IS NULL),0)";
 export function reserve(
   a: Actor,
   p: string,

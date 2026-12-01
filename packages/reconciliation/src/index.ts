@@ -130,8 +130,10 @@ export function match(a: Actor, b: Record<string, unknown>, at: string) {
     guard(
       "abs(" +
         movement +
-        ")>=?+coalesce((SELECT sum(amount) FROM matches WHERE w=? AND e=?),0)",
-      [w, entry, fund, amount, w, entry],
+        ")>=?+coalesce((SELECT sum(m.amount) FROM matches m JOIN statement_items s ON s.w=m.w AND s.id=m.item WHERE m.w=? AND m.e=? AND sign(s.amount)=sign(" +
+        movement +
+        ")),0)",
+      [w, entry, fund, amount, w, entry, w, entry, fund],
       "INVALID_INPUT",
     ),
     stmt(

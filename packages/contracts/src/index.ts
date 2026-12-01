@@ -60,6 +60,7 @@ export type Screen =
   | "reports"
   | "transactions"
   | "purchases"
+  | "transfers"
   | "advances"
   | "incomes"
   | "evidence"
@@ -99,6 +100,11 @@ export function errorMapping(error: unknown) {
   return { code, status: statuses[code] };
 }
 export const topics: Record<string, Screen> = {
+  "transfer.submitted": "transfers",
+  "transfer.rejected": "transfers",
+  "transfer.approved": "transfers",
+  "transfer.cancelled": "transfers",
+  "transfer.executed": "transfers",
   "purchase.submitted": "purchases",
   "purchase.approved": "purchases",
   "purchase.rejected": "purchases",

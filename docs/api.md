@@ -31,3 +31,22 @@
 会員・拠点・セッション条件、変更系APIはv0.2を継承する。GET /api/me の memberships に拠点 name、管理者専用 GET /api/members に短縮会員番号 label を追加。個人のLINE表示名やsubjectを新たに収集・表示しない。
 GET /api/purchases と詳細の canVote は本人の有権者スナップショットと既投票を照合する。GET /api/advances の canSettle は購入時に保存した精算者に基づく。GET /api/transactions は当該拠点の借方合計 amount、利用可能な摘要 description、収入訂正の表示条件 canReverse を返し、取引日降順で並べる。canReverse は資金条件を確約しない。実行時にCommandが所属・権限・資金・履歴を再検査する。
 GET /api/reports/monthly の name は科目名。summary/monthly は集計対象月 month も返す。区分・科目ID・取引日は従来どおりの型。データベース移行は不要。新UIとAPIは同じリビジョンを組にして提供する。
+
+## v0.4 資金移動・履歴
+全パスは /api 配下。既存のセッション・X-Workspace-Id・会員状態・運営権限を検証する。POSTには同一OriginとIdempotency-Keyが必要。同一キー・同一内容は同一結果、異なる内容は409。日時はオフセット付きISO、金額はJPYの正の安全整数。
+
+| メソッド・パス | 入出力 |
+|---|---|
+| GET /transfer-rules | オーナーのみ。移動元・版・設定JSON |
+| POST /transfer-rules | オーナーのみ。src、expectedVersion（新規0）、policy。eligible、required、self、execute、cancel、evidenceRequired、noVote を明示 |
+| GET /transfers、GET /transfers/{id} | 一覧はlimit/offset。状態、版、予約の根拠となる申請額、移動方向、票・時刻、実行者、関連仕訳を返す |
+| POST /transfers | src、dst、amount、purpose、note（任意）、planned（YYYY-MM-DD）。返却はid、version |
+| POST /transfers/{id}/vote | expectedVersion、decision（YESまたはNO） |
+| POST /transfers/{id}/cancel | expectedVersion、reason。承認済みでも未記帳なら予約を解放 |
+| POST /transfers/{id}/execute | expectedVersion、actualAmount、occurredAt、evidenceIds。失敗時は予約を維持 |
+| POST /transactions/{id}/reverse | occurredAt、reason。既存の訂正契約をTRANSFERにも適用 |
+| GET /history/calendar | month=YYYY-MM。JSTの日別件数。0件日は行を省略 |
+| GET /history/day | day=YYYY-MM-DD、limit/offset、任意のentry。仕訳単位で降順 |
+| GET /history/accounts | 履歴の絞り込み用。無効化された勘定も選択可 |
+
+履歴の共通フィルタは kind、account、from、to。日付範囲の両端を含む。証憑リンクは本人所有かつFINALに限定し、取得時にも既存の証憑認可を通す。変更イベントは transfer.submitted / voted / approved / rejected / cancelled / executed、ルール更新は transfer.rule。voted と rule はグループ通知の選択肢から除外。403は権限、409は版競合・資金不足・設定未完了等、422は証憑不足等を既存のエラーコードで識別する。

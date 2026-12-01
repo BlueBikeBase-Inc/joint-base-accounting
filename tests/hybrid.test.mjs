@@ -338,6 +338,7 @@ test("v0.3 会計メニューの完全一致・タップ操作・非公開時の
   await f.event("会計メニュー");
   const menu = f.replies.at(-1),
     actions = menu.contents.body.contents
+      .flatMap((part) => part.contents ?? [part])
       .filter((x) => x.type === "button")
       .map((x) => x.action);
   assert.deepEqual(
@@ -353,12 +354,76 @@ test("v0.3 会計メニューの完全一致・タップ操作・非公開時の
     actions
       .filter((x) => x.type === "uri")
       .map((x) => new URL(x.uri).searchParams.get("screen")),
-    ["incomes", "purchases", "purchases", "advances", "dashboard"],
+    ["incomes", "purchases", "purchases", "advances", "transfers", "dashboard"],
   );
   await f.event("/残高");
-  assert.equal(f.replies.at(-1).contents.body.contents.length, 1);
+  assert.match(JSON.stringify(f.replies.at(-1)), /公開が設定されていません/);
+  assert.doesNotMatch(JSON.stringify(f.replies.at(-1)), /帳簿|使用可能/);
+  assert.deepEqual(
+    menu.contents.body.contents
+      .filter((x) => x.type === "text")
+      .map((x) => x.text),
+    ["会計メニュー", "確認する", "操作する"],
+  );
   assert.equal(
     f.replies.at(-1).quickReply.items[0].action.text,
     "会計メニュー",
   );
+});
+test("BOT 移動通知は種別のみを公開し、同一拠点の該当申請を開く", async () => {
+  const f = await setup(),
+    binding = await f.bind();
+  f.raw.exec(
+    "insert into accounts values('north','bank','会員の秘密口座','FUND',1)",
+  );
+  await f.run("transfer-rule", "", {
+    src: "cash",
+    expectedVersion: 0,
+    policy: {
+      eligible: ["bob"],
+      required: 1,
+      self: false,
+      noVote: "RECORD_ONLY",
+      cancel: ["ann"],
+      execute: ["ann"],
+      evidenceRequired: false,
+    },
+  });
+  await f.run("group-policy", binding, {
+    expectedVersion: 1,
+    scopes: ["pending"],
+    topics: ["transfer.submitted"],
+  });
+  const t = await f.run("transfer-submit", "", {
+    src: "cash",
+    dst: "bank",
+    amount: 87654,
+    planned: "2026-01-01",
+    purpose: "非公開の目的",
+  });
+  await f.event("/承認待ち");
+  assert.match(JSON.stringify(f.replies.at(-1)), /資金移動 1件/);
+  const event = f.scalar("select event from line_group_deliveries");
+  const sent = [];
+  const send = async (_, v) => {
+    sent.push(JSON.parse(v.body));
+    return new Response();
+  };
+  await groupNotifications(f.db, event, "token", cfg.liff, send);
+  await groupNotifications(f.db, event, "token", cfg.liff, send);
+  assert.equal(sent.length, 1);
+  const msg = sent[0].messages[0];
+  assert.equal(msg.altText, "資金移動の申請");
+  assert.doesNotMatch(
+    JSON.stringify(msg),
+    /87654|87,654|秘密口座|非公開の目的/,
+  );
+  const url = new URL(
+    msg.contents.body.contents.find((x) => x.type === "button").action.uri,
+  );
+  assert.equal(url.searchParams.get("screen"), "transfers");
+  const path = "portal/" + binding + "?notice=" + event;
+  assert.equal((await (await f.web(path)).json()).transferId, t.id);
+  await f.run("unbind", binding, { expectedVersion: 2 });
+  assert.equal((await f.web(path)).status, 403);
 });

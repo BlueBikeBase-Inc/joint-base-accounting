@@ -4,14 +4,18 @@ import type {
   Screen,
 } from "../../../packages/contracts/src/index.ts";
 import { registry } from "./registry.ts";
-const yen = (n: unknown) => Number(n).toLocaleString("ja-JP") + "円";
+const yen = (n: unknown) =>
+  typeof n === "number" ? n.toLocaleString("ja-JP") + "円" : "未取得";
 const formats: Record<
   SummaryKind,
   (r: QueryResult[number], i: number) => string
 > = {
   balance: (r, i) =>
-    "資金勘定 " +
-    (i + 1) +
+    (/現金/.test(String(r.name))
+      ? "現金"
+      : /預金|銀行/.test(String(r.name))
+        ? "預金"
+        : "資金勘定 " + (i + 1)) +
     "　帳簿 " +
     yen(r.book) +
     "／予約 " +
@@ -27,12 +31,13 @@ const formats: Record<
     "　費用 " +
     yen(r.expense) +
     "　差引 " +
-    yen(Number(r.income) - Number(r.expense)),
+    yen(r.net),
   recent: (r) =>
     String(r.day) +
     "　" +
     ({
       INCOME: "収益受領",
+      TRANSFER: "資金移動",
       PURCHASE: "購入",
       SETTLEMENT: "立替精算",
       REVERSAL: "訂正",
@@ -41,14 +46,28 @@ const formats: Record<
     "　仕訳額 " +
     yen(r.amount),
   pending: (r) =>
-    "承認待ち " +
+    "購入 " +
     r.count +
     "件　賛同 " +
     r.yes +
     "票／必要 " +
     r.required +
-    "票",
+    "票　資金移動 " +
+    r.transfers +
+    "件",
 };
+function buttonRows<T>(buttons: T[]) {
+  const rows = [];
+  for (let i = 0; i < buttons.length; i += 2)
+    rows.push({
+      type: "box",
+      layout: "horizontal",
+      spacing: "sm",
+      margin: "sm",
+      contents: buttons.slice(i, i + 2),
+    });
+  return rows;
+}
 export function present(
   label: string,
   link: string,
@@ -58,29 +77,52 @@ export function present(
   linkFor: (s: Screen) => string,
 ) {
   const lines = kind && rows ? rows.slice(0, 8).map(formats[kind]) : [];
+  if (kind === "balance" && rows?.length)
+    lines.unshift(
+      "現在使えるお金は" +
+        BigInt(rows[0].totalAvailable).toLocaleString("ja-JP") +
+        "円です。",
+    );
   const controls = help
     ? [
-        ...[...registry]
-          .filter(([, v]) => v.query)
-          .map(([text, v]) => ({
+        { type: "text", text: "確認する", weight: "bold" },
+        ...buttonRows(
+          [...registry]
+            .filter(([, v]) => v.query)
+            .map(([text, v]) => ({
+              type: "button",
+              height: "sm",
+              style: "secondary",
+              action: { type: "message", label: v.label, text },
+            })),
+        ),
+        { type: "text", text: "操作する", weight: "bold" },
+        ...buttonRows(
+          (
+            [
+              ["収入登録", "incomes"],
+              ["購入申請", "purchases"],
+              ["承認", "purchases"],
+              ["立替精算", "advances"],
+              ["資金移動", "transfers"],
+              ["会計アプリ", "dashboard"],
+            ] as const
+          ).map(([label, screen]) => ({
             type: "button",
-            action: { type: "message", label: v.label, text },
+            height: "sm",
+            style: "secondary",
+            action: { type: "uri", label, uri: linkFor(screen) },
           })),
-        ...(
-          [
-            ["収入登録", "incomes"],
-            ["購入申請", "purchases"],
-            ["承認", "purchases"],
-            ["立替精算", "advances"],
-            ["会計アプリ", "dashboard"],
-          ] as const
-        ).map(([label, screen]) => ({
-          type: "button",
-          action: { type: "uri", label, uri: linkFor(screen) },
-        })),
+        ),
       ]
     : [];
-  if (rows && !rows.length) lines.push("該当なし");
+  if (kind && !rows)
+    lines.push(
+      "このグループでは" +
+        label +
+        "の公開が設定されていません。会計画面で確認できます。",
+    );
+  if (rows && !rows.length) lines.push("該当するデータはありません。");
   if (rows && rows.length > 8) lines.push("続きは画面で確認");
   return {
     type: "flex",

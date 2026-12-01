@@ -1,4 +1,6 @@
 const errors: Record<string, string> = {
+  INSUFFICIENT_AVAILABLE_FUNDS:
+    "利用可能額が不足しています。この投票と予約は登録されていません。",
   INVALID_INPUT: "入力内容を確認してください。",
   MEMBERSHIP_NOT_APPROVED: "拠点の承認をお待ちください。",
   PERMISSION_DENIED: "この操作の権限がありません。",
@@ -32,6 +34,8 @@ export function createClient(workspace: () => string) {
             ? (body as Blob)
             : JSON.stringify(body),
     });
+    if (response.ok && body === undefined && raw)
+      return (await response.blob()) as T;
     const data = await response.json();
     if (!response.ok) {
       const e = new Error(

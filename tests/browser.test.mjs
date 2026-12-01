@@ -11,6 +11,9 @@ test("モバイル画面から申請・別会員の投票・購入確定・取�
     "UPDATE workspaces SET name=CASE id WHEN 'north' THEN '北の共同拠点' ELSE '南の共同拠点' END; UPDATE accounts SET name=CASE id WHEN 'cash' THEN '拠点現金' WHEN 'sales' THEN '売上・会費収益' WHEN 'expense' THEN '活動費' ELSE '未払金' END",
   );
   await db.income();
+  db.raw.exec(
+    "insert into accounts values('north','bank','共同銀行預金','FUND',1)",
+  );
   const browser = await chromium.launch({
     executablePath:
       process.env.CHROMIUM_PATH ??
@@ -70,6 +73,7 @@ test("モバイル画面から申請・別会員の投票・購入確定・取�
           : "text/html",
     });
   });
+  await page.clock.setFixedTime(new Date("2026-12-01T00:00:00Z"));
   const session = (value) =>
     context.addCookies([
       {
@@ -86,8 +90,8 @@ test("モバイル画面から申請・別会員の投票・購入確定・取�
   await page.getByText("現在使えるお金").first().waitFor();
   async function shot(name) {
     if (!process.env.CAPTURE_REVIEW) return;
-    await mkdir("docs/review-v0.3", { recursive: true });
-    await page.screenshot({ path: "docs/review-v0.3/" + name + ".png" });
+    await mkdir("docs/review-v0.4", { recursive: true });
+    await page.screenshot({ path: "docs/review-v0.4/" + name + ".png" });
   }
   for (const [width, height] of [
     [320, 780],
@@ -100,7 +104,34 @@ test("モバイル画面から申請・別会員の投票・購入確定・取�
         () => document.documentElement.scrollWidth <= innerWidth,
       ),
     );
+    assert.equal(
+      await page
+        .locator(".funds")
+        .evaluate((el) => getComputedStyle(el).scrollSnapType),
+      "x mandatory",
+    );
+    assert.equal(await page.locator(".fund.cash").count(), 1);
+    assert.equal(await page.locator(".fund.bank").count(), 1);
     await shot("home-" + width);
+    if (width === 320) {
+      await page.locator(".funds").focus();
+      await page.keyboard.press("ArrowRight");
+      await page.waitForFunction(
+        () => document.querySelector(".funds").scrollLeft > 0,
+      );
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = "150%";
+      });
+      assert.ok(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth,
+        ),
+      );
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = "";
+        document.querySelector(".funds").scrollLeft = 0;
+      });
+    }
   }
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole("button", { name: "お金が入った" }).click();
@@ -125,7 +156,7 @@ test("モバイル画面から申請・別会員の投票・購入確定・取�
   failIncome = true;
   await page.getByRole("button", { name: "確定する" }).click();
   await page.getByRole("button", { name: "再試行" }).click();
-  await page.getByText("現在使えるお金").waitFor();
+  await page.getByText("現在使えるお金").first().waitFor();
   assert.deepEqual(submissions[0], submissions[1]);
   assert.equal(submissions.length, 2);
   const lines = db.raw
@@ -184,12 +215,93 @@ test("モバイル画面から申請・別会員の投票・購入確定・取�
     .first()
     .waitFor();
   await page.getByRole("button", { name: "取引履歴" }).click();
+  await page.getByRole("heading", { name: /の取引/ }).waitFor();
+  const targetMonth = "2026年01月";
+  for (
+    let i = 0;
+    i < 24 && !(await page.getByRole("heading", { name: targetMonth }).count());
+    i++
+  ) {
+    const old = await page
+      .locator(".calendar button")
+      .first()
+      .getAttribute("aria-label");
+    await page
+      .getByRole("button", {
+        name: old.slice(0, 7) > "2026-01" ? "前月" : "翌月",
+        exact: true,
+      })
+      .click();
+    await page.waitForFunction(
+      (old) =>
+        document
+          .querySelector(".calendar button")
+          .getAttribute("aria-label") !== old,
+      old,
+    );
+  }
+  await page
+    .getByRole("button", { name: "2026-01-02 1件", exact: true })
+    .click();
   await page.getByRole("heading", { name: "工具" }).waitFor();
+  await shot("calendar-390");
   assert.equal(
     db.scalar("select balance from balances where account='cash'"),
     93900,
   );
   assert.deepEqual(errors, []);
+  await db.run("transfer-rule", "", {
+    src: "cash",
+    expectedVersion: 0,
+    policy: {
+      eligible: ["bob"],
+      required: 1,
+      self: false,
+      cancel: ["ann"],
+      execute: ["ann"],
+      noVote: "RECORD_ONLY",
+      evidenceRequired: false,
+    },
+  });
+  await page.getByRole("button", { name: "ホーム", exact: true }).click();
+  await page.getByRole("button", { name: "資金移動", exact: true }).click();
+  const requestTransfer = page
+    .locator("form")
+    .filter({ hasText: "資金移動を申請" });
+  await requestTransfer.getByLabel("移動元").selectOption("cash");
+  await requestTransfer.getByLabel("移動先").selectOption("bank");
+  await requestTransfer.getByLabel("移動額（円）").fill("3000");
+  await requestTransfer.getByLabel("移動予定日").fill("2026-01-03");
+  await requestTransfer.getByLabel("目的").fill("現金を預け入れ");
+  await shot("transfer-request");
+  await confirm(requestTransfer);
+  await page.locator("summary").filter({ hasText: "承認待ち" }).waitFor();
+  await session("bb");
+  await page.reload();
+  await page.locator("summary").filter({ hasText: "承認待ち" }).click();
+  const voteTransfer = page.locator("form").filter({ hasText: "移動の投票" });
+  await voteTransfer.getByLabel("判断").selectOption("YES");
+  await voteTransfer.scrollIntoViewIfNeeded();
+  await shot("transfer-approve");
+  await confirm(voteTransfer);
+  await page.locator("summary").filter({ hasText: "承認済み" }).waitFor();
+  await session("aa");
+  await page.reload();
+  await page.locator("summary").filter({ hasText: "承認済み" }).click();
+  const executeTransfer = page
+    .locator("form")
+    .filter({ hasText: "資金移動の実行記録" });
+  await executeTransfer.getByLabel("実際の移動額（円）").fill("3000");
+  await executeTransfer
+    .getByLabel("実行日時（日本時間）")
+    .fill("2026-01-03T12:30");
+  await executeTransfer.scrollIntoViewIfNeeded();
+  await shot("transfer-execute");
+  await confirm(executeTransfer);
+  await page.locator("summary").filter({ hasText: "記帳済み" }).click();
+  await page.getByRole("button", { name: "確定仕訳を見る" }).click();
+  await page.getByRole("heading", { name: "現金を預け入れ" }).waitFor();
+  await shot("calendar-transfer");
   const gid = crypto.randomUUID();
   db.raw
     .prepare(
@@ -197,6 +309,31 @@ test("モバイル画面から申請・別会員の投票・購入確定・取�
     )
     .run(gid, Date.now());
   db.raw.prepare("INSERT INTO line_group_policies(binding) VALUES(?)").run(gid);
+  await page.goto("https://account.test/?screen=line-groups");
+  await page.getByText("BOT返信のプレビュー", { exact: true }).click();
+  await page.locator(".bot-preview h3").first().waitFor();
+  await page.locator(".bot-preview").scrollIntoViewIfNeeded();
+  await shot("bot-menu-preview");
+  await page.getByLabel("確認する返信").selectOption("/残高");
+  await page
+    .locator(".bot-preview p")
+    .filter({ hasText: "公開が設定されていません" })
+    .waitFor();
+  await shot("bot-private-preview");
+  await db.run("group-policy", gid, {
+    expectedVersion: 1,
+    scopes: ["balance"],
+    topics: [],
+  });
+  await page.reload();
+  await page.getByText("BOT返信のプレビュー", { exact: true }).click();
+  await page.getByLabel("確認する返信").selectOption("/残高");
+  await page
+    .locator(".bot-preview p")
+    .filter({ hasText: "現在使えるお金" })
+    .waitFor();
+  await page.locator(".bot-preview").scrollIntoViewIfNeeded();
+  await shot("bot-balance-preview");
   await page.goto("https://account.test/?screen=incomes&b=" + gid);
   await page.getByRole("heading", { name: "入金の記録" }).waitFor();
   db.raw
@@ -247,7 +384,7 @@ test("モバイル画面から申請・別会員の投票・購入確定・取�
   await page.getByRole("button", { name: "ホーム", exact: true }).click();
   await page.getByRole("button", { name: "お金が入った" }).click();
   await page.goBack();
-  await page.getByText("現在使えるお金").waitFor();
+  await page.getByText("現在使えるお金").first().waitFor();
   await session("bb");
   await page.goto("https://account.test/?screen=policy");
   await page.getByRole("status").filter({ hasText: "権限" }).waitFor();

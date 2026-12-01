@@ -14,11 +14,28 @@ export function balances(
   flushSync(() =>
     root.render(
       <div className="home-grid">
-        <section className="funds">
+        <section className="funds" tabIndex="0" aria-label="資金勘定の残高">
           {accounts.length ? (
             accounts.map((a) => (
-              <article className="fund" key={a.id}>
-                <span>{a.name}</span>
+              <article
+                className={
+                  "fund " +
+                  (/現金/.test(a.name)
+                    ? "cash"
+                    : /銀行|預金/.test(a.name)
+                      ? "bank"
+                      : "other")
+                }
+                key={a.id}
+              >
+                <span>
+                  {/現金/.test(a.name)
+                    ? "▣ "
+                    : /銀行|預金/.test(a.name)
+                      ? "▤ "
+                      : "◇ "}
+                  　{a.name}
+                </span>
                 <h2>現在使えるお金</h2>
                 <strong className="money">{yen(a.available)}</strong>
                 <dl>
@@ -43,6 +60,7 @@ export function balances(
           {[
             ["incomes", "＋", "お金が入った"],
             ["purchases", "↗", "購入を申請"],
+            ["transfers", "⇆", "資金移動"],
             ["advances", "⇄", "立替精算"],
             ["transactions", "≡", "取引を見る"],
           ].map(([key, icon, label]) => (
@@ -53,7 +71,10 @@ export function balances(
           ))}
         </section>
         <button className="pending" onClick={() => navigate("purchases")}>
-          承認待ち <b>{pending.count}件</b>　›
+          購入の承認待ち <b>{pending.count}件</b>　›
+        </button>
+        <button className="pending" onClick={() => navigate("transfers")}>
+          資金移動の承認待ち <b>{pending.transfers}件</b>　›
         </button>
         <article>
           <h2>今月の収益・費用</h2>
@@ -61,7 +82,7 @@ export function balances(
             {[
               ["収益", month.income],
               ["費用", month.expense],
-              ["差引", month.income - month.expense],
+              ["差引", month.net],
             ].map(([k, v]) => (
               <div key={k}>
                 <dt>{k}</dt>

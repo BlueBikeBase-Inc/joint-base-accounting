@@ -1,3 +1,4 @@
+import { transferPlan } from "./transfers.ts";
 import { groupCommand } from "../../group-admin/src/index.ts";
 import {
   stmt,
@@ -78,6 +79,7 @@ export async function execute(
     "approve",
     "suspend",
     "configure",
+    "transfer-rule",
     "reject",
     "leave",
     "role",
@@ -112,7 +114,11 @@ export async function execute(
       detail = {},
       event = op,
       resultId = id;
-    if (["bind", "unbind", "group-policy"].includes(op)) {
+    if (op.startsWith("transfer-")) {
+      const change = await transferPlan(db, a, op, id, b, at, uuid, instant);
+      plan.push(...change.plan);
+      ({ version, event, detail } = change);
+    } else if (["bind", "unbind", "group-policy"].includes(op)) {
       const change = groupCommand(a, op, id, b);
       plan.push(...change.plan);
       version = change.version;
@@ -347,7 +353,10 @@ export async function execute(
         ),
       );
       requireThat(original, "RESOURCE_NOT_FOUND");
-      requireThat(original.source === "INCOME", "POLICY_UNCONFIGURED");
+      requireThat(
+        ["INCOME", "TRANSFER"].includes(original.source),
+        "POLICY_UNCONFIGURED",
+      );
       const rows = await db.all<Line>(
         stmt(
           "SELECT account,side,amount FROM lines WHERE w=? AND e=? ORDER BY n",

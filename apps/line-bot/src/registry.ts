@@ -15,6 +15,7 @@ export const registry = new Map<string, Definition>([
   ["/承認待ち", { label: "承認待ち", screen: "purchases", query: "pending" }],
   ["/購入申請", { label: "購入申請", screen: "purchases" }],
   ["/売上登録", { label: "売上登録", screen: "incomes" }],
+  ["/資金移動", { label: "資金移動", screen: "transfers" }],
   ["/会計", { label: "会計ホーム", screen: "dashboard" }],
 ]);
 export function parse(text: unknown) {

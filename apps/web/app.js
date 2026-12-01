@@ -16,7 +16,11 @@ import { createClient } from "./src/client.ts";
 import { jp, yen, instantJST, localJST } from "./src/labels.ts";
 import { incomeFields } from "./src/income.ts";
 import { balances } from "./src/balances.jsx";
-let linkedPurchase = null;
+import { transferScreen, transferRules } from "./src/transfers.js";
+import { botPreview } from "./src/bot-preview.js";
+import { calendar } from "./src/calendar.js";
+let linkedPurchase = null,
+  linkedTransfer = null;
 let workspace = "",
   membership,
   me,
@@ -26,6 +30,7 @@ const titles = {
   dashboard: "ホーム",
   more: "その他",
   purchases: "購入申請",
+  transfers: "資金移動",
   incomes: "収入登録",
   transactions: "取引履歴",
   "line-groups": "LINEグループ連携",
@@ -187,7 +192,23 @@ async function render(root, view, workspace) {
       root.append(section);
     }
   } else if (view === "purchases") {
-    await purchases(root, { form, api, allRows, membership, linkedPurchase });
+    root.append(button("資金移動の申請・承認", () => navigate("transfers")));
+    await purchases(root, {
+      form,
+      api,
+      allRows,
+      membership,
+      linkedPurchase: linkedPurchase || history.state?.focus?.id,
+    });
+  } else if (view === "transfers") {
+    await transferScreen(root, {
+      form,
+      api,
+      allRows,
+      membership,
+      linked: linkedTransfer || history.state?.focus?.id,
+      navigate,
+    });
   } else if (view === "incomes") {
     const accounts = await allRows("accounts"),
       fields = incomeFields(accounts);
@@ -210,37 +231,13 @@ async function render(root, view, workspace) {
       api(view, { ...b, occurredAt: instantJST(b.occurredAt) }, k),
     );
   } else if (view === "transactions") {
-    const entries = await allRows(view);
-    if (!entries.length) root.append(node("p", "取引はまだありません。"));
-    for (const e of entries) {
-      const c = node("article"),
-        d = node("details");
-      c.append(
-        node("h2", e.description || jp(e.source)),
-        node(
-          "p",
-          jst(e.occurred) + "　" + jp(e.source) + "　仕訳額 " + money(e.amount),
-        ),
-      );
-      d.append(node("summary", "取引詳細"), node("small", "仕訳番号 " + e.id));
-      if (e.canReverse)
-        form(
-          d,
-          "この収入を訂正",
-          [
-            ["occurredAt", "訂正日時（日本時間）", "datetime-local"],
-            ["reason", "訂正理由"],
-          ],
-          (b, k) =>
-            api(
-              "transactions/" + encodeURIComponent(e.id) + "/reverse",
-              { ...b, occurredAt: instantJST(b.occurredAt) },
-              k,
-            ),
-        );
-      c.append(d);
-      root.append(c);
-    }
+    await calendar(root, {
+      api,
+      form,
+      allRows,
+      navigate,
+      focus: history.state?.focus,
+    });
   } else if (view === "audit-logs") {
     table(
       root,
@@ -263,6 +260,11 @@ async function render(root, view, workspace) {
         (b, k) => api(view, b, k),
       );
     const topics = [
+      "transfer.submitted",
+      "transfer.approved",
+      "transfer.rejected",
+      "transfer.executed",
+      "transfer.cancelled",
       "purchase.submitted",
       "purchase.approved",
       "purchase.rejected",
@@ -288,6 +290,16 @@ async function render(root, view, workspace) {
         ),
       );
       if (!row.ended_at) {
+        card.append(
+          node("p", "公開内容は未登録者を含むグループ全員に表示されます。"),
+          node(
+            "p",
+            "公開プレビュー　" +
+              (JSON.parse(row.scopes).map(jp).join("・") ||
+                "概要は非公開。会計画面へのリンクを表示します。"),
+          ),
+        );
+        botPreview(card, api, JSON.parse(row.scopes));
         const f = node("form"),
           scope = new Map(),
           events = new Map();
@@ -364,6 +376,7 @@ async function render(root, view, workspace) {
       allRows("accounts"),
     ]);
     policyForm(root, value, members, accounts, form, api);
+    await transferRules(root, { form, api, members, accounts });
   } else if (view === "members") {
     for (const m of await api("members")) {
       const c = node("article");
@@ -488,7 +501,7 @@ async function render(root, view, workspace) {
             "　費用 " +
             money(t.expense) +
             "　差引 " +
-            money(t.income - t.expense),
+            money(t.net),
         ),
         node("p", "取引日に基づく収益と費用の集計です。"),
       );
@@ -546,16 +559,18 @@ function allowed(view) {
     (!admins.includes(view) || membership.role === "OWNER")
   );
 }
-function navigate(view) {
+function navigate(view, focus = null) {
+  linkedTransfer = null;
   linkedPurchase = null;
   history.pushState(
-    { view, workspace },
+    { view, workspace, focus },
     "",
     location.pathname + "?screen=" + encodeURIComponent(view),
   );
   return show(view);
 }
 window.addEventListener("popstate", () => {
+  linkedTransfer = null;
   linkedPurchase = null;
   refresh().catch((e) => (by("message").textContent = e.message));
 });
@@ -574,9 +589,11 @@ async function show(view) {
       n.setAttribute(
         "aria-current",
         n.dataset.route ===
-          (["dashboard", "purchases", "transactions"].includes(view)
-            ? view
-            : "more")
+          (view === "transfers"
+            ? "purchases"
+            : ["dashboard", "purchases", "transactions"].includes(view)
+              ? view
+              : "more")
           ? "page"
           : "false",
       ),
@@ -626,6 +643,7 @@ async function refresh() {
           (notice ? "?notice=" + encodeURIComponent(notice) : ""),
       );
       if (ticket !== refreshing) return;
+      linkedTransfer = target === "transfers" ? route.transferId : null;
       linkedPurchase = target === "purchases" ? route.purchaseId : null;
       workspace = route.workspace;
     }
@@ -660,6 +678,7 @@ async function refresh() {
   selector.value = workspace;
   selector.hidden = !workspace;
   selector.onchange = () => {
+    linkedTransfer = null;
     linkedPurchase = null;
     workspace = selector.value;
     page = "";

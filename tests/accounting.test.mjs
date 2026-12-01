@@ -326,7 +326,7 @@ test("T12 障害注入で状態・仕訳・予約・監査・outbox・冪等結�
   assert.equal(status(t, p), "APPROVED");
   assert.equal(t.scalar("SELECT status FROM reservations"), "ACTIVE");
 });
-for (const scenario of ["reserve", "cancel", "retry"])
+for (const scenario of ["reserve", "cancel", "retry", "purchase-transfer"])
   test("T07/T14 concurrent " + scenario, async (ctx) => {
     const dir = mkdtempSync(join(tmpdir(), "account-test-")),
       file = join(dir, "db"),
@@ -341,7 +341,37 @@ for (const scenario of ["reserve", "cancel", "retry"])
     const ann = await t.actor(),
       bob = await t.actor("bob");
     let commands;
-    if (scenario === "reserve") {
+    if (scenario === "purchase-transfer") {
+      t.raw.exec("insert into accounts values('north','bank','bank','FUND',1)");
+      await t.run("transfer-rule", "", {
+        src: "cash",
+        expectedVersion: 0,
+        policy: {
+          eligible: ["bob"],
+          required: 1,
+          self: false,
+          noVote: "RECORD_ONLY",
+          cancel: ["ann"],
+          execute: ["ann"],
+          evidenceRequired: false,
+        },
+      });
+      const transfer = await t.run("transfer-submit", "", {
+        src: "cash",
+        dst: "bank",
+        amount: 60000,
+        planned: "2026-01-02",
+        purpose: "移動",
+      });
+      commands = [
+        { op: "vote", target: p },
+        { op: "transfer-vote", target: transfer.id },
+      ].map((c) => ({
+        ...c,
+        actor: bob,
+        body: { expectedVersion: 1, decision: "YES" },
+      }));
+    } else if (scenario === "reserve") {
       const other = await t.submit(50000);
       commands = [p, other].map((target) => ({
         op: "vote",
@@ -387,7 +417,16 @@ for (const scenario of ["reserve", "cancel", "retry"])
           }),
       ),
     );
-    if (scenario === "reserve") {
+    if (scenario === "purchase-transfer") {
+      assert.equal(t.scalar("select count(*) from fund_reservations"), 1);
+      const reserved = t.scalar("select sum(amount) from fund_reservations");
+      assert.ok(reserved === 60000 || reserved === 70000);
+      assert.ok(
+        results.every(
+          (r) => r.result || r.error === "INSUFFICIENT_AVAILABLE_FUNDS",
+        ),
+      );
+    } else if (scenario === "reserve") {
       assert.ok(
         results.every((r) => r.result),
         JSON.stringify(results),

@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import ts from "typescript";
 import fs from "node:fs";
 import path from "node:path";
 const packages = fs.readdirSync("packages");
@@ -54,9 +55,15 @@ test("BOT12 BOTから会計Commandへの直接・推移依存を拒否", () => {
         src,
         /\b(?:Store|Database|execute|prepare|stmt|eval|require|import\s*\()\b/,
       );
-    for (const [, spec] of src.matchAll(
-      /(?:from\s*|import\s*)["']([^"']+)["']/g,
-    )) {
+    const ast = ts.createSourceFile(file, src, ts.ScriptTarget.Latest);
+    for (const declaration of ast.statements) {
+      if (
+        !ts.isImportDeclaration(declaration) &&
+        !ts.isExportDeclaration(declaration)
+      )
+        continue;
+      const spec = declaration.moduleSpecifier?.text;
+      if (!spec) continue;
       if (!spec.startsWith(".")) {
         assert.fail("unexpected adapter dependency " + spec);
       }

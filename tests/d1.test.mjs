@@ -29,7 +29,7 @@ test("Workers ローカル D1/R2: HTTP申請・予約・購入・再送・条件
   );
   t.after(() => mf.dispose());
   const db = await mf.getD1Database("DB");
-  const schema = ["0001.sql", "0002_line_portal.sql"]
+  const schema = ["0001.sql", "0002_line_portal.sql", "0003_transfers.sql"]
     .map((f) => readFileSync("migrations/" + f, "utf8"))
     .join("\n")
     .trim()
@@ -219,4 +219,64 @@ test("Workers ローカル D1/R2: HTTP申請・予約・購入・再送・条件
     send(path2 + "complete", { ...b, actualAmount: 20 }),
   ]);
   assert.deepEqual(competing.map((r) => r.status).sort(), [200, 409]);
+  await db.batch([
+    db.prepare("INSERT INTO accounts VALUES('N','bank','預金','FUND',1)"),
+    db.prepare("UPDATE members SET role='OWNER' WHERE w='N' AND id='ann'"),
+  ]);
+  const rules = await send("transfer-rules", {
+    src: "cash",
+    expectedVersion: 0,
+    policy: {
+      eligible: ["bob"],
+      required: 1,
+      self: false,
+      noVote: "RECORD_ONLY",
+      cancel: ["ann"],
+      execute: ["ann"],
+      evidenceRequired: true,
+    },
+  });
+  assert.equal(rules.status, 200);
+  const transfer = await send("transfers", {
+    src: "cash",
+    dst: "bank",
+    amount: 10,
+    planned: "2026-01-03",
+    purpose: "移動",
+  });
+  const endpoint = "transfers/" + transfer.data.id + "/";
+  assert.equal(
+    (
+      await send(
+        endpoint + "vote",
+        { decision: "YES", expectedVersion: 1 },
+        "bb",
+      )
+    ).status,
+    200,
+  );
+  const execution = {
+    actualAmount: 10,
+    occurredAt,
+    expectedVersion: 2,
+    evidenceIds: [],
+  };
+  assert.equal((await send(endpoint + "execute", execution)).status, 422);
+  assert.equal(
+    (await send("transfers/" + transfer.data.id)).data.status,
+    "APPROVED",
+  );
+  execution.evidenceIds = [file.data.id];
+  const posted = await Promise.all([
+    send(endpoint + "execute", execution, "aa", "once"),
+    send(endpoint + "execute", execution, "aa", "once"),
+  ]);
+  assert.deepEqual(
+    posted.map((r) => r.status),
+    [200, 200],
+  );
+  assert.deepEqual(
+    (await send("history/calendar?month=2026-01&kind=TRANSFER")).data,
+    [{ day: "2026-01-01", count: 1 }],
+  );
 });

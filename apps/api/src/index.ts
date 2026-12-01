@@ -1,7 +1,11 @@
 import { controller } from "../../line-bot/src/index.ts";
 import { portal } from "../../../packages/portal/src/index.ts";
 import { errorMapping } from "../../../packages/contracts/src/index.ts";
-import { summary, jstMonth } from "../../../packages/queries/src/index.ts";
+import {
+  summary,
+  historyQuery,
+  jstMonth,
+} from "../../../packages/queries/src/index.ts";
 import {
   d1,
   type Database,
@@ -120,6 +124,7 @@ async function query(
   const owner = [
     "line-groups",
     "line-group-candidates",
+    "transfer-rules",
     "audit-logs",
     "members",
     "policy",
@@ -150,12 +155,58 @@ async function query(
       Number.isSafeInteger(offset) &&
       offset >= 0,
   );
+  if (path === "history/calendar" || path === "history/day")
+    return json(
+      await historyQuery(
+        db,
+        { ...a, gate, correlationId },
+        url.searchParams,
+        path === "history/calendar",
+        limit,
+        offset,
+      ),
+    );
+  if (path === "transfer-rules")
+    return json(
+      await db.all(
+        stmt(
+          "SELECT fund,version,policy FROM transfer_rules WHERE w=? AND " +
+            gate.sql,
+          a.workspace,
+          ...gate.args,
+        ),
+      ),
+    );
+  if (path === "transfers" || path.startsWith("transfers/")) {
+    const sql =
+      "SELECT t.*,(SELECT json_group_array(json_object('decision',decision,'at',at)) FROM (SELECT decision,at FROM transfer_votes WHERE w=t.w AND t=t.id ORDER BY at)) votes,(SELECT occurred FROM entries WHERE w=t.w AND id=t.entry) entryTime,(SELECT actor FROM entries WHERE w=t.w AND id=t.entry) executor,(SELECT date(occurred,'+9 hours') FROM entries WHERE w=t.w AND id=t.entry) entryDay,src.name srcName,dst.name dstName,(SELECT count(*) FROM transfer_votes v WHERE v.w=t.w AND v.t=t.id AND decision='YES') yesCount,(SELECT count(*) FROM transfer_votes v WHERE v.w=t.w AND v.t=t.id AND decision='NO') noCount,EXISTS(SELECT 1 FROM transfer_votes v WHERE v.w=t.w AND v.t=t.id AND v.m=?) voted FROM transfers t JOIN accounts src ON src.w=t.w AND src.id=t.src JOIN accounts dst ON dst.w=t.w AND dst.id=t.dst WHERE t.w=? AND " +
+      gate.sql;
+    const args = [a.member, a.workspace, ...gate.args];
+    if (path === "transfers")
+      return json(
+        await db.all(
+          stmt(
+            sql + " ORDER BY t.created DESC,t.id DESC LIMIT ? OFFSET ?",
+            ...args,
+            limit,
+            offset,
+          ),
+        ),
+      );
+    const row = await db.one(
+      stmt(sql + " AND t.id=?", ...args, path.slice(10)),
+    );
+    requireThat(row, "RESOURCE_NOT_FOUND");
+    return json(row);
+  }
   const purchaseSelect =
     "SELECT p.*,EXISTS(SELECT 1 FROM eligible v WHERE v.w=p.w AND v.p=p.id AND v.m=?) AND NOT EXISTS(SELECT 1 FROM votes v WHERE v.w=p.w AND v.p=p.id AND v.m=?) canVote FROM purchase_overview p WHERE p.w=?";
   const txSelect =
-    "SELECT e.*, (SELECT sum(amount) FROM lines l WHERE l.w=e.w AND l.e=e.id AND l.side='DEBIT') amount,coalesce((SELECT json_extract(a.detail,'$.description') FROM audit a WHERE a.w=e.w AND a.target=e.id AND a.action='journal.posted' LIMIT 1),(SELECT item FROM purchases p WHERE p.w=e.w AND p.id=e.ref AND e.source='PURCHASE'),'') description, e.source='INCOME' AND NOT EXISTS(SELECT 1 FROM entries x WHERE x.w=e.w AND x.reversal=e.id) AND EXISTS(SELECT 1 FROM workspaces ws,json_each(ws.policy,'$.reversalMembers') rm WHERE ws.id=e.w AND rm.value=?) canReverse FROM entries e WHERE e.w=? AND e.status='POSTED'";
+    "SELECT e.*, (SELECT sum(amount) FROM lines l WHERE l.w=e.w AND l.e=e.id AND l.side='DEBIT') amount,coalesce((SELECT json_extract(a.detail,'$.description') FROM audit a WHERE a.w=e.w AND a.target=e.id AND a.action='journal.posted' LIMIT 1),(SELECT item FROM purchases p WHERE p.w=e.w AND p.id=e.ref AND e.source='PURCHASE'),'') description, e.source IN ('INCOME','TRANSFER') AND NOT EXISTS(SELECT 1 FROM entries x WHERE x.w=e.w AND x.reversal=e.id) AND EXISTS(SELECT 1 FROM workspaces ws,json_each(ws.policy,'$.reversalMembers') rm WHERE ws.id=e.w AND rm.value=?) canReverse FROM entries e WHERE e.w=? AND e.status='POSTED'";
   const tables: Record<string, string> = {
-    accounts: "SELECT w,id,name,kind FROM accounts WHERE active=1 AND w=?",
+    accounts:
+      "SELECT w,id,name,kind,EXISTS(SELECT 1 FROM transfer_rules r WHERE r.w=accounts.w AND r.fund=accounts.id) transferConfigured FROM accounts WHERE active=1 AND w=?",
+    "history/accounts": "SELECT id,name FROM accounts WHERE w=?",
     advances:
       "SELECT d.w,d.e,d.member,d.amount,d.fund,EXISTS(SELECT 1 FROM json_each(p.policy,'$.advance.settlers') WHERE value=?) canSettle FROM advances d JOIN entries e ON e.w=d.w AND e.id=d.e JOIN purchases p ON p.w=e.w AND p.id=e.ref WHERE d.settled IS NULL AND d.w=?",
     members:
@@ -396,6 +447,9 @@ export async function handle(r: Request, env: Env, db = d1(env.DB)) {
         requireThat(found, "PERMISSION_DENIED");
         return json({
           ...row,
+          transferId: found.topic.startsWith("transfer.")
+            ? found.resource
+            : null,
           purchaseId: found.topic.startsWith("purchase.")
             ? found.resource
             : null,
@@ -451,18 +505,21 @@ export async function handle(r: Request, env: Env, db = d1(env.DB)) {
         ),
       );
     const m =
+      route.match(/^transfers\/([^/]+)\/(vote|cancel|execute)$/) ??
       route.match(/^purchases\/([^/]+)\/(vote|cancel|complete|exception)$/) ??
       route.match(/^line-groups\/([^/]+)\/(unbind|group-policy)$/) ??
       route.match(/^evidence\/([^/]+)\/(parse)$/) ??
       route.match(/^transactions\/([^/]+)\/(reverse|settle)$/) ??
       route.match(/^members\/([^/]+)\/(approve|suspend|reject|leave|role)$/);
     const op =
-      m?.[2] ??
+      (m && route.startsWith("transfers/") ? "transfer-" + m[2] : m?.[2]) ??
       (
         {
           "line-groups": "bind",
           policy: "configure",
           purchases: "submit",
+          transfers: "transfer-submit",
+          "transfer-rules": "transfer-rule",
           incomes: "income",
           openings: "opening",
           matches: "match",

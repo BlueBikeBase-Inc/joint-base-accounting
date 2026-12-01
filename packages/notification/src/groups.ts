@@ -23,15 +23,33 @@ export async function groupNotifications(
     }>(stmt(select + " AND b.id=?", event, c.id));
     if (!row || !Object.hasOwn(topics, row.topic)) continue;
     const link = deepLink(base, topics[row.topic], row.id, event);
+    const title: Record<string, string> = {
+      "transfer.submitted": "資金移動の申請",
+      "transfer.rejected": "資金移動の否決",
+      "transfer.approved": "資金移動の承認",
+      "transfer.executed": "資金移動の記帳完了",
+      "transfer.cancelled": "資金移動の取消",
+      "purchase.submitted": "購入申請",
+      "purchase.approved": "購入承認",
+      "purchase.cancelled": "購入取消",
+      "purchase.completed": "購入確定",
+      "purchase.rejected": "購入申請否決",
+      "journal.posted": "売上登録",
+      "journal.reversed": "会計訂正",
+      "account.reconciled": "残高照合",
+      "member.joined": "参加申請",
+      "member.approve": "会員承認",
+    };
     const message = {
       type: "flex",
-      altText: "共同拠点からのお知らせ",
+      altText: title[row.topic],
       contents: {
         type: "bubble",
         body: {
           type: "box",
           layout: "vertical",
           contents: [
+            { type: "text", text: title[row.topic] },
             {
               type: "button",
               action: { type: "uri", label: "更新を確認", uri: link },

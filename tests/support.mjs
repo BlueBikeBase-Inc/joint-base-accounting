@@ -32,6 +32,12 @@ export async function fixture(file = ":memory:") {
       "utf8",
     ),
   );
+  raw.exec(
+    readFileSync(
+      new URL("../migrations/0003_transfers.sql", import.meta.url),
+      "utf8",
+    ),
+  );
   const db = adapt(raw),
     policy = {
       version: 1,
